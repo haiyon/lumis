@@ -1,0 +1,5 @@
+# Swift-facing names stay PascalCase. The Rust crate and C symbols stay `lumis_image`.
+[bindings.swift]
+module_name = "LumisImage"
+ffi_module_name = "LumisImageFFI"
+ffi_module_filename = "LumisImageFFI"

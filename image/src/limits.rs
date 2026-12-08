@@ -1,0 +1,121 @@
+use std::path::Path;
+
+use image::Limits;
+
+use crate::api::{CompressionOptions, GlosoError};
+
+pub(crate) const EXIF_HEADER_PREFIX: &[u8] = b"Exif\0\0";
+// These caps keep a single decode and its encoder-side conversion buffers practical on desktop.
+pub(crate) const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_WIDTH: u32 = 8_192;
+pub(crate) const MAX_IMAGE_HEIGHT: u32 = 8_192;
+pub(crate) const MAX_IMAGE_PIXELS: u64 = 24_000_000;
+pub(crate) const MAX_DECODED_WORKING_SET_BYTES: u64 = 96 * 1024 * 1024;
+pub(crate) const MAX_ICC_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_EXIF_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_JPEG_APP1_PAYLOAD_BYTES: usize = 65_533;
+pub(crate) const MAX_QUALITY_METRIC_PIXELS: u64 = 6_000_000;
+
+pub(crate) fn decoder_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_WIDTH);
+    limits.max_image_height = Some(MAX_IMAGE_HEIGHT);
+    limits.max_alloc = Some(MAX_DECODED_WORKING_SET_BYTES);
+    limits
+}
+
+pub(crate) fn image_pixel_count((width, height): (u32, u32)) -> Option<u64> {
+    u64::from(width).checked_mul(u64::from(height))
+}
+
+pub(crate) fn validate_image_dimensions(
+    context: &str,
+    width: u32,
+    height: u32,
+) -> Result<(), GlosoError> {
+    if width == 0 || height == 0 {
+        return Err(GlosoError::InvalidInput(format!(
+            "{context} dimensions {width}x{height} must be non-zero"
+        )));
+    }
+    let pixels = image_pixel_count((width, height)).ok_or_else(|| {
+        GlosoError::InvalidInput(format!("{context} dimensions overflow pixel count"))
+    })?;
+    let decoded_bytes = pixels.checked_mul(4).ok_or_else(|| {
+        GlosoError::InvalidInput(format!("{context} dimensions overflow working-set size"))
+    })?;
+
+    if width > MAX_IMAGE_WIDTH || height > MAX_IMAGE_HEIGHT {
+        return Err(GlosoError::InvalidInput(format!(
+            "{context} dimensions {width}x{height} exceed the {MAX_IMAGE_WIDTH}x{MAX_IMAGE_HEIGHT} limit"
+        )));
+    }
+    if pixels > MAX_IMAGE_PIXELS {
+        return Err(GlosoError::InvalidInput(format!(
+            "{context} has {pixels} pixels, exceeding the {MAX_IMAGE_PIXELS}-pixel limit"
+        )));
+    }
+    if decoded_bytes > MAX_DECODED_WORKING_SET_BYTES {
+        return Err(GlosoError::InvalidInput(format!(
+            "{context} needs {decoded_bytes} decoded bytes, exceeding the {MAX_DECODED_WORKING_SET_BYTES}-byte limit"
+        )));
+    }
+
+    Ok(())
+}
+
+pub(crate) fn validate_decoder_resources(
+    input: &Path,
+    dimensions: (u32, u32),
+    decoded_bytes: u64,
+) -> Result<(), GlosoError> {
+    let context = format!("input {}", input.display());
+    validate_image_dimensions(&context, dimensions.0, dimensions.1)?;
+    if decoded_bytes > MAX_DECODED_WORKING_SET_BYTES {
+        return Err(GlosoError::InvalidInput(format!(
+            "{context} needs {decoded_bytes} decoded bytes, exceeding the {MAX_DECODED_WORKING_SET_BYTES}-byte limit"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_metadata_size(
+    kind: &str,
+    bytes: Option<&[u8]>,
+    limit: usize,
+) -> Result<(), GlosoError> {
+    if let Some(bytes) = bytes {
+        if bytes.len() > limit {
+            return Err(GlosoError::InvalidInput(format!(
+                "{kind} metadata exceeds the {limit}-byte limit"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_options(options: &CompressionOptions) -> Result<(), GlosoError> {
+    validate_quality(options.quality)?;
+    validate_max_dimension(options.max_dimension)?;
+    Ok(())
+}
+
+pub(crate) fn validate_quality(quality: u8) -> Result<(), GlosoError> {
+    if !(1..=100).contains(&quality) {
+        return Err(GlosoError::InvalidInput(format!(
+            "quality must be between 1 and 100, got {quality}"
+        )));
+    }
+
+    Ok(())
+}
+
+pub(crate) fn validate_max_dimension(max_dimension: Option<u32>) -> Result<(), GlosoError> {
+    if max_dimension == Some(0) {
+        return Err(GlosoError::InvalidInput(
+            "max_dimension must be greater than 0 when provided".to_string(),
+        ));
+    }
+
+    Ok(())
+}

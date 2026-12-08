@@ -1,0 +1,196 @@
+use std::path::Path;
+
+use crate::fingerprint::{dhash_hamming_distance, fingerprint_file};
+use crate::input::analyze_input;
+use crate::palette::extract_palette_file;
+use crate::pipeline::compress_image;
+use crate::similarity::compare_fingerprints;
+use crate::svg::optimize_svg_file;
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum GlosoError {
+    #[error("IO error: {0}")]
+    Io(String),
+    #[error("Invalid input: {0}")]
+    InvalidInput(String),
+    #[error("Unsupported format: {0}")]
+    UnsupportedFormat(String),
+    #[error("Compression error: {0}")]
+    Compression(String),
+}
+
+impl From<std::io::Error> for GlosoError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err.to_string())
+    }
+}
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+    Gif,
+    WebP,
+    Avif,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompressionEffort {
+    Fast,
+    Balanced,
+    Best,
+}
+
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct CompressionOptions {
+    pub quality: u8,
+    pub format: Option<ImageFormat>,
+    pub prefer_smaller_output: bool,
+    pub max_dimension: Option<u32>,
+    pub effort: CompressionEffort,
+    pub strip_metadata: bool,
+    pub strip_exif: bool,
+    pub strip_gps: bool,
+    pub preserve_icc: bool,
+    pub compute_metrics: bool,
+    pub lossy_png: bool,
+}
+
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct ImageMetadata {
+    pub input_path: String,
+    pub detected_format: ImageFormat,
+    pub file_size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub has_alpha: bool,
+}
+
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct CompressionResult {
+    pub input_path: String,
+    pub output_path: String,
+    pub output_format: ImageFormat,
+    pub original_size: u64,
+    pub optimized_size: u64,
+    pub savings_bytes: i64,
+    pub savings_percent: f64,
+    pub width: u32,
+    pub height: u32,
+    pub ssim: Option<f64>,
+    pub psnr: Option<f64>,
+    pub skipped_because_larger: bool,
+}
+
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct SvgOptimizationResult {
+    pub input_path: String,
+    pub output_path: String,
+    pub original_size: u64,
+    pub optimized_size: u64,
+    pub savings_bytes: i64,
+    pub savings_percent: f64,
+    pub skipped_because_larger: bool,
+}
+
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct AssetFingerprint {
+    pub input_path: String,
+    pub file_size: u64,
+    pub sha256: String,
+    pub dhash: Option<String>,
+    pub dominant_color: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub detected_format: Option<ImageFormat>,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct PaletteSwatch {
+    pub hex: String,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub coverage: f64,
+}
+
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct ColorPaletteResult {
+    pub input_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub dominant_color: Option<String>,
+    pub swatches: Vec<PaletteSwatch>,
+}
+
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct VisualSimilarityResult {
+    pub score: f64,
+    pub dhash_distance: Option<u32>,
+    pub color_distance: Option<f64>,
+    pub aspect_similarity: Option<f64>,
+}
+
+#[derive(uniffi::Object)]
+pub struct Optimizer;
+
+impl Default for Optimizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[uniffi::export]
+impl Optimizer {
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn analyze(&self, input_path: String) -> Result<ImageMetadata, GlosoError> {
+        analyze_input(Path::new(&input_path))
+    }
+
+    pub fn compress(
+        &self,
+        input_path: String,
+        output_path: String,
+        options: CompressionOptions,
+    ) -> Result<CompressionResult, GlosoError> {
+        compress_image(input_path, output_path, options)
+    }
+
+    pub fn optimize_svg(
+        &self,
+        input_path: String,
+        output_path: String,
+        precision: Option<u8>,
+        prefer_smaller_output: bool,
+    ) -> Result<SvgOptimizationResult, GlosoError> {
+        optimize_svg_file(input_path, output_path, precision, prefer_smaller_output)
+    }
+
+    pub fn fingerprint(&self, input_path: String) -> Result<AssetFingerprint, GlosoError> {
+        fingerprint_file(input_path)
+    }
+
+    pub fn hamming_distance(&self, hash_a: String, hash_b: String) -> Result<u32, GlosoError> {
+        dhash_hamming_distance(&hash_a, &hash_b)
+    }
+
+    pub fn extract_palette(
+        &self,
+        input_path: String,
+        max_colors: Option<u32>,
+    ) -> Result<ColorPaletteResult, GlosoError> {
+        extract_palette_file(input_path, max_colors.unwrap_or(6))
+    }
+
+    pub fn compare_similarity(
+        &self,
+        a: AssetFingerprint,
+        b: AssetFingerprint,
+    ) -> VisualSimilarityResult {
+        compare_fingerprints(&a, &b)
+    }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "lumis"
+version = "0.1.0"
+edition = "2021"
+authors = ["Shen <ihaiyon@gmail.com>"]
+repository = "https://github.com/haiyon/gloso"
+documentation = ""
+default-run = "lumis"
+
+[[bin]]
+name = "lumis"
+path = "main.rs"
+
+[dependencies]
+lumis_image = { version = "0.1.0", path = "../image" }
+anyhow = "1.0"
+clap = { version = "4.5.23", features = ["derive"] }
+glob = "0.3"
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+walkdir = "2.5"
+
+[dev-dependencies]
+tempfile = "3.13"
