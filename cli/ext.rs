@@ -80,7 +80,7 @@ pub(crate) fn init_extension(
     let display_name = name.trim();
     let provider_key = provider_array_key(capability);
     let manifest = json!({
-        "$schema": "../../docs/extension-package.schema.json",
+        "$schema": "https://res.uasse.com/gloso/schema.json",
         "name": slug,
         "displayName": display_name,
         "version": "1.0.0",

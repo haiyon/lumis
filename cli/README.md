@@ -101,7 +101,7 @@ cargo run -p lumis -- dedupe ./assets --threshold 5 [--exact-only] [--workers 4]
 
 ### `ext`
 
-Scaffold and validate standard `package.json`-based Gloso extensions (matching `docs/extension-package.schema.json`).
+Scaffold and validate standard `package.json`-based Gloso extensions (matching [`docs/schema.json`](../../docs/schema.json) / `https://res.uasse.com/gloso/schema.json`).
 
 ```bash
 cargo run -p lumis -- ext init "My Translator" --capability translation
