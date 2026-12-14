@@ -78,7 +78,7 @@ pub(crate) fn validate_input_file_safety(path: &Path) -> Result<()> {
     let meta = std::fs::symlink_metadata(path)
         .with_context(|| format!("cannot inspect input file {}", path.display()))?;
     if meta.file_type().is_symlink() {
-        // Resolve the symlink target to ensure it points to a regular file within size bounds.
+        // Resolve the symlink target and verify it points to a regular file within size bounds.
         let target_meta = std::fs::metadata(path)
             .with_context(|| format!("broken symlink input {}", path.display()))?;
         if !target_meta.is_file() {
