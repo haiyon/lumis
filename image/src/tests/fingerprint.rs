@@ -93,4 +93,46 @@ fn test_fingerprint_non_image_file_returns_sha256_only() {
     assert!(fp.dhash.is_none());
     assert!(fp.dominant_color.is_none());
     assert!(fp.detected_format.is_none());
+    assert!(fp.has_alpha.is_none());
+}
+
+#[test]
+fn test_analyze_and_fingerprint_single_pass_matches_individual_apis() {
+    let temp_dir = TempDir::new().unwrap();
+    let png_path = temp_dir.path().join("single_pass.png");
+    write_sample_png(&png_path, 48, 32);
+
+    let optimizer = Optimizer::new();
+    let path_str = png_path.display().to_string();
+
+    let combined = optimizer.analyze_and_fingerprint(path_str.clone()).unwrap();
+    let meta = optimizer.analyze(path_str.clone()).unwrap();
+    let fp = optimizer.fingerprint(path_str.clone()).unwrap();
+    let sha = optimizer.sha256_file(path_str).unwrap();
+
+    assert_eq!(combined.metadata.width, meta.width);
+    assert_eq!(combined.metadata.height, meta.height);
+    assert_eq!(combined.metadata.file_size, meta.file_size);
+    assert_eq!(combined.metadata.detected_format, meta.detected_format);
+    assert_eq!(combined.metadata.has_alpha, meta.has_alpha);
+    assert_eq!(combined.sha256, sha);
+    assert_eq!(combined.sha256, fp.sha256);
+    assert_eq!(Some(combined.dhash.clone()), fp.dhash);
+    assert_eq!(combined.dominant_color, fp.dominant_color);
+    assert_eq!(fp.has_alpha, Some(meta.has_alpha));
+}
+
+#[test]
+fn test_sha256_file_handles_arbitrary_binary() {
+    let temp_dir = TempDir::new().unwrap();
+    let bin_path = temp_dir.path().join("payload.bin");
+    fs::write(&bin_path, b"abc").unwrap();
+
+    let sha = Optimizer::new()
+        .sha256_file(bin_path.display().to_string())
+        .unwrap();
+    assert_eq!(
+        sha,
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
 }

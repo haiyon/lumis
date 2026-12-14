@@ -21,8 +21,8 @@ mod tests;
 
 pub use api::{
     AssetFingerprint, ColorPaletteResult, CompressionEffort, CompressionOptions, CompressionResult,
-    GlosoError, ImageFormat, ImageMetadata, Optimizer, PaletteSwatch, SvgOptimizationResult,
-    VisualSimilarityResult,
+    GlosoError, ImageFormat, ImageInspectionResult, ImageMetadata, Optimizer, PaletteSwatch,
+    SvgOptimizationResult, VisualSimilarityResult,
 };
 
 static RAYON_POOL_INIT: Once = Once::new();

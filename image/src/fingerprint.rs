@@ -5,12 +5,44 @@ use std::path::Path;
 use image::imageops::FilterType;
 use image::{metadata::Orientation, DynamicImage, GenericImageView};
 
-use crate::api::{AssetFingerprint, GlosoError};
+use crate::api::{AssetFingerprint, GlosoError, ImageInspectionResult};
 use crate::formats::{
     detect_format_from_bytes_or_path, read_bounded_input_bytes, validate_input_path,
 };
 use crate::input::inspect_bytes_loaded;
 use crate::limits::MAX_INPUT_BYTES;
+
+pub(crate) fn sha256_validated_file(path: &Path) -> Result<String, GlosoError> {
+    validate_input_path(path)?;
+    sha256_file_hex(path)
+}
+
+pub(crate) fn analyze_and_fingerprint_file(
+    input_path: String,
+) -> Result<ImageInspectionResult, GlosoError> {
+    let path = Path::new(&input_path);
+    validate_input_path(path)?;
+
+    let bytes = read_bounded_input_bytes(path)?;
+    let sha256 = sha256_bytes_hex(&bytes);
+    let detected_format = detect_format_from_bytes_or_path(&bytes, path)?;
+    let inspected = inspect_bytes_loaded(path, bytes, detected_format)?;
+
+    let mut image = inspected.image;
+    if inspected.orientation != Orientation::NoTransforms {
+        image.apply_orientation(inspected.orientation);
+    }
+
+    let dhash = compute_dhash_hex(&image);
+    let dominant_color = compute_dominant_color_hex(&image);
+
+    Ok(ImageInspectionResult {
+        metadata: inspected.metadata,
+        sha256,
+        dhash,
+        dominant_color,
+    })
+}
 
 pub(crate) fn fingerprint_file(input_path: String) -> Result<AssetFingerprint, GlosoError> {
     let path = Path::new(&input_path);
@@ -28,7 +60,8 @@ pub(crate) fn fingerprint_file(input_path: String) -> Result<AssetFingerprint, G
         (sha256_file_hex(path)?, None)
     };
 
-    let (dhash, dominant_color, width, height, detected_format) = match inspected_result {
+    let (dhash, dominant_color, width, height, detected_format, has_alpha) = match inspected_result
+    {
         Some(inspected) => {
             let mut image = inspected.image;
             if inspected.orientation != Orientation::NoTransforms {
@@ -41,9 +74,10 @@ pub(crate) fn fingerprint_file(input_path: String) -> Result<AssetFingerprint, G
                 Some(w),
                 Some(h),
                 Some(inspected.metadata.detected_format),
+                Some(inspected.metadata.has_alpha),
             )
         }
-        None => (None, None, None, None, None),
+        None => (None, None, None, None, None, None),
     };
 
     Ok(AssetFingerprint {
@@ -55,6 +89,7 @@ pub(crate) fn fingerprint_file(input_path: String) -> Result<AssetFingerprint, G
         width,
         height,
         detected_format,
+        has_alpha,
     })
 }
 

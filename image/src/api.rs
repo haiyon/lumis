@@ -103,6 +103,17 @@ pub struct AssetFingerprint {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub detected_format: Option<ImageFormat>,
+    pub has_alpha: Option<bool>,
+}
+
+/// Combined single-pass image metadata + cryptographic/perceptual fingerprint result.
+/// Avoids reading and decoding the same image file multiple times during import or indexing.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct ImageInspectionResult {
+    pub metadata: ImageMetadata,
+    pub sha256: String,
+    pub dhash: String,
+    pub dominant_color: Option<String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -150,6 +161,17 @@ impl Optimizer {
 
     pub fn analyze(&self, input_path: String) -> Result<ImageMetadata, GlosoError> {
         analyze_input(Path::new(&input_path))
+    }
+
+    pub fn analyze_and_fingerprint(
+        &self,
+        input_path: String,
+    ) -> Result<ImageInspectionResult, GlosoError> {
+        crate::fingerprint::analyze_and_fingerprint_file(input_path)
+    }
+
+    pub fn sha256_file(&self, input_path: String) -> Result<String, GlosoError> {
+        crate::fingerprint::sha256_validated_file(Path::new(&input_path))
     }
 
     pub fn compress(
