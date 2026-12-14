@@ -33,11 +33,28 @@ pub(crate) fn init_worker_pool_once() {
             return;
         }
         let workers = default_worker_threads();
-        let _ = rayon::ThreadPoolBuilder::new()
+        let builder = rayon::ThreadPoolBuilder::new()
             .num_threads(workers)
-            .thread_name(|index| format!("lumis-worker-{index}"))
-            .build_global();
+            .thread_name(|index| format!("lumis-worker-{index}"));
+        #[cfg(target_os = "macos")]
+        let builder = builder.start_handler(|_| {
+            promote_current_thread_qos_to_user_initiated();
+        });
+        let _ = builder.build_global();
     });
+}
+
+#[cfg(target_os = "macos")]
+fn promote_current_thread_qos_to_user_initiated() {
+    // QOS_CLASS_USER_INITIATED (0x19) from <sys/qos.h> prevents macOS priority
+    // inversion when User-initiated Swift tasks wait on Rayon worker threads.
+    const QOS_CLASS_USER_INITIATED: u32 = 0x19;
+    extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    unsafe {
+        let _ = pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+    }
 }
 
 fn default_worker_threads() -> usize {

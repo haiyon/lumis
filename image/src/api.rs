@@ -144,6 +144,7 @@ impl Default for Optimizer {
 impl Optimizer {
     #[uniffi::constructor]
     pub fn new() -> Self {
+        crate::init_worker_pool_once();
         Self
     }
 
