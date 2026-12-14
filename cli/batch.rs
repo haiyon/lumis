@@ -54,14 +54,7 @@ pub(crate) fn run_batch(
     workers: Option<usize>,
     include_metrics: bool,
 ) -> Result<Vec<BatchItemReport>> {
-    let mut builder = rayon::ThreadPoolBuilder::new();
-    if let Some(worker_count) = workers {
-        builder = builder.num_threads(worker_count);
-    }
-
-    let pool = builder
-        .build()
-        .context("failed to build batch thread pool")?;
+    let pool = crate::safety::build_bounded_thread_pool(workers, entries.len(), "batch")?;
     Ok(pool.install(|| {
         entries
             .par_iter()
@@ -94,27 +87,19 @@ fn process_batch_item(
         resolved_batch_output_format(metadata.detected_format, metadata.has_alpha, options.format);
     let target_path = batch_target_path(output_dir, &entry.output_stem, target_format);
 
-    if let Some(parent) = target_path.parent() {
-        if let Err(error) = std::fs::create_dir_all(parent) {
-            return BatchItemReport::Failure {
-                input,
-                error: format!(
-                    "failed to create output directory {}: {}",
-                    parent.display(),
-                    error
-                ),
-            };
-        }
-    }
-
-    match optimizer.compress(
-        input.clone(),
-        target_path.display().to_string(),
-        options.clone(),
-    ) {
+    let final_output = target_path.display().to_string();
+    match crate::safety::write_output_atomically(&target_path, |staged_output| {
+        optimizer
+            .compress(
+                input.clone(),
+                staged_output.display().to_string(),
+                options.clone(),
+            )
+            .map_err(anyhow::Error::from)
+    }) {
         Ok(result) => BatchItemReport::Success {
             input,
-            output: result.output_path,
+            output: final_output,
             format: crate::format_label(result.output_format).to_string(),
             original_size: result.original_size,
             optimized_size: result.optimized_size,
@@ -175,7 +160,7 @@ pub(crate) fn collect_batch_entries_from_pattern(pattern: &str) -> Result<Vec<Ba
             let path = result.with_context(|| {
                 format!("failed to read a path matched by {}", expanded_pattern)
             })?;
-            if path.is_file() && is_supported_input(&path) {
+            if crate::safety::is_safe_regular_file(&path, None) && is_supported_input(&path) {
                 paths.push(path);
             }
         }
@@ -310,6 +295,7 @@ pub(crate) fn collect_batch_entries_from_directory(input_dir: &Path) -> Result<V
         bail!("input path is not a directory: {}", input_dir.display());
     }
 
+    let canonical_root = std::fs::canonicalize(input_dir).ok();
     let mut paths = Vec::new();
     for entry in WalkDir::new(input_dir) {
         let entry = entry.with_context(|| {
@@ -318,7 +304,9 @@ pub(crate) fn collect_batch_entries_from_directory(input_dir: &Path) -> Result<V
                 input_dir.display()
             )
         })?;
-        if entry.file_type().is_file() && is_supported_input(entry.path()) {
+        if crate::safety::is_safe_regular_file(entry.path(), canonical_root.as_deref())
+            && is_supported_input(entry.path())
+        {
             paths.push(entry.into_path());
         }
     }

@@ -432,3 +432,56 @@ fn collect_batch_entries_from_pattern_supports_brace_expansion() {
         .iter()
         .any(|entry| entry.input_path.ends_with("two.png")));
 }
+
+#[test]
+fn resolve_worker_count_bounds_default_and_rejects_zero() {
+    assert!(crate::safety::resolve_worker_count(Some(0)).is_err());
+    let default_workers = crate::safety::resolve_worker_count(None).unwrap();
+    assert!((1..=crate::safety::DEFAULT_MAX_WORKERS).contains(&default_workers));
+    let capped = crate::safety::resolve_worker_count(Some(999)).unwrap();
+    assert!(capped <= crate::safety::HARD_MAX_WORKERS);
+}
+
+#[test]
+fn write_output_atomically_cleans_up_temp_file_on_error() {
+    let temp_dir = TempDir::new().unwrap();
+    let target = temp_dir.path().join("result.webp");
+
+    let err: anyhow::Result<()> = crate::safety::write_output_atomically(&target, |staged| {
+        std::fs::write(staged, b"partial-bytes")?;
+        anyhow::bail!("simulated failure")
+    });
+    assert!(err.is_err());
+    assert!(!target.exists());
+    let leftovers: Vec<_> = std::fs::read_dir(temp_dir.path()).unwrap().collect();
+    assert!(leftovers.is_empty());
+
+    crate::safety::write_output_atomically(&target, |staged| {
+        std::fs::write(staged, b"final-bytes")?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"final-bytes");
+}
+
+#[cfg(unix)]
+#[test]
+fn is_safe_regular_file_rejects_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let temp_dir = TempDir::new().unwrap();
+    let real_file = temp_dir.path().join("real.png");
+    let link_file = temp_dir.path().join("link.png");
+    std::fs::write(&real_file, b"png").unwrap();
+    symlink(&real_file, &link_file).unwrap();
+
+    let canonical_root = std::fs::canonicalize(temp_dir.path()).unwrap();
+    assert!(crate::safety::is_safe_regular_file(
+        &real_file,
+        Some(&canonical_root)
+    ));
+    assert!(!crate::safety::is_safe_regular_file(
+        &link_file,
+        Some(&canonical_root)
+    ));
+}

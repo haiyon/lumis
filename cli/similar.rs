@@ -50,6 +50,7 @@ pub(crate) fn find_similar_images(
         .with_context(|| format!("failed to fingerprint target {}", target.display()))?;
     let target_canonical = std::fs::canonicalize(target).ok();
 
+    let canonical_root = std::fs::canonicalize(dir).ok();
     let mut files: Vec<PathBuf> = WalkDir::new(dir)
         .into_iter()
         .filter_entry(|entry| {
@@ -60,7 +61,9 @@ pub(crate) fn find_similar_images(
                     .is_none_or(|name| !name.starts_with('.'))
         })
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_file())
+        .filter(|entry| {
+            crate::safety::is_safe_regular_file(entry.path(), canonical_root.as_deref())
+        })
         .map(|entry| entry.into_path())
         .filter(|path| {
             if let (Some(ref target_canon), Ok(cand_canon)) =
@@ -73,13 +76,7 @@ pub(crate) fn find_similar_images(
         .collect();
     files.sort();
 
-    let mut builder = rayon::ThreadPoolBuilder::new();
-    if let Some(count) = workers {
-        builder = builder.num_threads(count);
-    }
-    let pool = builder
-        .build()
-        .context("failed to build similar search thread pool")?;
+    let pool = crate::safety::build_bounded_thread_pool(workers, files.len(), "similar")?;
 
     let results: Vec<std::result::Result<AssetFingerprint, String>> = pool.install(|| {
         files

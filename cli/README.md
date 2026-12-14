@@ -108,6 +108,12 @@ cargo run -p lumis -- ext init "My Translator" --capability translation
 cargo run -p lumis -- ext validate extensions [--json]
 ```
 
+## Concurrency, Safety & Release Packaging
+
+- **Bounded Worker Pool**: Parallel commands (`batch`, `dedupe`, `similar`) default to `clamp(available_cpus / 2, 1, 8)` workers and clamp explicit `--workers` to `1...32` to avoid saturating user machines.
+- **Input & Output Safety (`lumis/cli/safety.rs`)**: Rejects symlinks and non-regular files during traversal and single-file input validation, enforces a 512 MiB input size guard, and stages output files atomically via same-directory temporary files before rename.
+- **Formal Release Packaging**: Run `bash scripts/release_cli.sh` to build `arm64`, `x86_64`, and universal macOS tarballs with `.sha256` checksums, optional codesigning, and GitHub Release upload matching `CLIReleaseResolver`.
+
 ## Validation
 
 Run from the Rust workspace root:

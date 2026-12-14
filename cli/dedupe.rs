@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use lumis_image::{AssetFingerprint, Optimizer};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -49,6 +49,7 @@ pub(crate) fn scan_duplicates(
         bail!("path is not a directory: {}", dir.display());
     }
 
+    let canonical_root = std::fs::canonicalize(dir).ok();
     let mut files: Vec<PathBuf> = WalkDir::new(dir)
         .into_iter()
         .filter_entry(|entry| {
@@ -59,18 +60,14 @@ pub(crate) fn scan_duplicates(
                     .is_none_or(|name| !name.starts_with('.'))
         })
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_file())
+        .filter(|entry| {
+            crate::safety::is_safe_regular_file(entry.path(), canonical_root.as_deref())
+        })
         .map(|entry| entry.into_path())
         .collect();
     files.sort();
 
-    let mut builder = rayon::ThreadPoolBuilder::new();
-    if let Some(count) = workers {
-        builder = builder.num_threads(count);
-    }
-    let pool = builder
-        .build()
-        .context("failed to build dedupe thread pool")?;
+    let pool = crate::safety::build_bounded_thread_pool(workers, files.len(), "dedupe")?;
 
     let results: Vec<std::result::Result<AssetFingerprint, String>> = pool.install(|| {
         files

@@ -1,6 +1,7 @@
 mod batch;
 mod dedupe;
 mod ext;
+mod safety;
 mod similar;
 
 #[cfg(test)]
@@ -464,19 +465,23 @@ fn main() -> Result<()> {
                 lossy_png,
             });
 
-            let result = optimizer
-                .compress(
-                    input.display().to_string(),
-                    output.display().to_string(),
-                    options,
-                )
-                .with_context(|| {
-                    format!(
-                        "failed to compress {} -> {}",
-                        input.display(),
-                        output.display()
+            safety::validate_input_file_safety(&input)?;
+            let mut result = safety::write_output_atomically(&output, |staged_output| {
+                optimizer
+                    .compress(
+                        input.display().to_string(),
+                        staged_output.display().to_string(),
+                        options.clone(),
                     )
-                })?;
+                    .with_context(|| {
+                        format!(
+                            "failed to compress {} -> {}",
+                            input.display(),
+                            output.display()
+                        )
+                    })
+            })?;
+            result.output_path = output.display().to_string();
 
             if json {
                 let payload = CompressJsonOutput {
@@ -635,20 +640,24 @@ fn main() -> Result<()> {
             no_prefer_smaller_output,
             json,
         } => {
-            let result = optimizer
-                .optimize_svg(
-                    input.display().to_string(),
-                    output.display().to_string(),
-                    precision,
-                    prefer_smaller_output && !no_prefer_smaller_output,
-                )
-                .with_context(|| {
-                    format!(
-                        "failed to optimize SVG {} -> {}",
-                        input.display(),
-                        output.display()
+            safety::validate_input_file_safety(&input)?;
+            let mut result = safety::write_output_atomically(&output, |staged_output| {
+                optimizer
+                    .optimize_svg(
+                        input.display().to_string(),
+                        staged_output.display().to_string(),
+                        precision,
+                        prefer_smaller_output && !no_prefer_smaller_output,
                     )
-                })?;
+                    .with_context(|| {
+                        format!(
+                            "failed to optimize SVG {} -> {}",
+                            input.display(),
+                            output.display()
+                        )
+                    })
+            })?;
+            result.output_path = output.display().to_string();
 
             if json {
                 let payload = SvgJsonOutput {
