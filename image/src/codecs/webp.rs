@@ -5,7 +5,7 @@ use image::{ColorType, DynamicImage};
 use img_parts::{webp::WebP, Bytes, ImageEXIF, ImageICC};
 
 use crate::api::GlosoError;
-use crate::limits::validate_image_dimensions;
+use crate::limits::{validate_image_dimensions, MAX_WEBP_DIMENSION};
 use crate::output::write_staged_bytes;
 
 pub(crate) fn compress_webp(
@@ -16,6 +16,13 @@ pub(crate) fn compress_webp(
     quality: u8,
 ) -> Result<(), GlosoError> {
     validate_image_dimensions("WebP encoding", image.width(), image.height())?;
+    if image.width() > MAX_WEBP_DIMENSION || image.height() > MAX_WEBP_DIMENSION {
+        return Err(GlosoError::InvalidInput(format!(
+            "WebP encoding dimensions {}x{} exceed the WebP format limit of {MAX_WEBP_DIMENSION}x{MAX_WEBP_DIMENSION}",
+            image.width(),
+            image.height()
+        )));
+    }
 
     // webp::Encoder::from_image only supports Rgb8 and Rgba8; normalize grayscale/16-bit formats.
     let normalized: Cow<'_, DynamicImage> = match image.color() {

@@ -5,16 +5,18 @@ use image::Limits;
 use crate::api::{CompressionOptions, GlosoError};
 
 pub(crate) const EXIF_HEADER_PREFIX: &[u8] = b"Exif\0\0";
-// These caps keep a single decode and its encoder-side conversion buffers practical on desktop.
-pub(crate) const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
-pub(crate) const MAX_IMAGE_WIDTH: u32 = 8_192;
-pub(crate) const MAX_IMAGE_HEIGHT: u32 = 8_192;
-pub(crate) const MAX_IMAGE_PIXELS: u64 = 24_000_000;
-pub(crate) const MAX_DECODED_WORKING_SET_BYTES: u64 = 96 * 1024 * 1024;
-pub(crate) const MAX_ICC_BYTES: usize = 1024 * 1024;
-pub(crate) const MAX_EXIF_BYTES: usize = 1024 * 1024;
+// Generous desktop safety bounds that support ultra-tall captures and high-megapixel photos
+// while still guarding against decompression bombs and address-space exhaustion.
+pub(crate) const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_IMAGE_WIDTH: u32 = 65_535;
+pub(crate) const MAX_IMAGE_HEIGHT: u32 = 65_535;
+pub(crate) const MAX_IMAGE_PIXELS: u64 = 256_000_000;
+pub(crate) const MAX_DECODED_WORKING_SET_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_WEBP_DIMENSION: u32 = 16_383;
+pub(crate) const MAX_ICC_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_EXIF_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_JPEG_APP1_PAYLOAD_BYTES: usize = 65_533;
-pub(crate) const MAX_QUALITY_METRIC_PIXELS: u64 = 6_000_000;
+pub(crate) const MAX_QUALITY_METRIC_PIXELS: u64 = 16_000_000;
 
 pub(crate) fn decoder_limits() -> Limits {
     let mut limits = Limits::default();

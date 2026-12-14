@@ -51,8 +51,10 @@ fn test_rejects_oversized_png_dimensions_before_decode() {
 
 #[test]
 fn test_image_limit_boundaries() {
-    assert!(validate_image_dimensions("test", 8_000, 3_000).is_ok());
-    let error = validate_image_dimensions("test", 8_000, 3_001).unwrap_err();
+    // Tall scrolling captures (e.g., 2400x9548) and high-res photos should be accepted.
+    assert!(validate_image_dimensions("test", 2_400, 9_548).is_ok());
+    assert!(validate_image_dimensions("test", 16_000, 16_000).is_ok());
+    let error = validate_image_dimensions("test", 16_001, 16_001).unwrap_err();
     assert!(matches!(error, GlosoError::InvalidInput(message) if message.contains("pixel")));
     assert!(validate_image_dimensions("test", MAX_IMAGE_WIDTH, MAX_IMAGE_HEIGHT).is_err());
 }

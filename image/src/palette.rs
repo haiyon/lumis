@@ -156,10 +156,7 @@ pub(crate) fn extract_palette_from_image(
     let cluster_k = (max_colors * 2).clamp(2, 16).min(points.len());
     let mut centers: Vec<(f64, f64, f64)> = Vec::with_capacity(cluster_k);
 
-    if let Some(first) = points
-        .iter()
-        .max_by(|x, y| x.weight.total_cmp(&y.weight))
-    {
+    if let Some(first) = points.iter().max_by(|x, y| x.weight.total_cmp(&y.weight)) {
         centers.push((first.l, first.a, first.b));
     }
 
