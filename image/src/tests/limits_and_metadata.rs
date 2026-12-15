@@ -7,8 +7,8 @@ use little_exif::{exif_tag::ExifTag, filetype::FileExtension, metadata::Metadata
 use tempfile::TempDir;
 
 use super::fixtures::{
-    sample_icc_profile, sample_options, write_sample_jpeg, write_sample_jpeg_with_exif_and_gps,
-    write_sample_png, write_sample_png_with_icc, write_sample_png_with_icc_and_exif,
+    sample_icc_profile, sample_options, write_sample_jpeg_with_exif_and_gps, write_sample_png,
+    write_sample_png_with_icc, write_sample_png_with_icc_and_exif,
 };
 use crate::api::{CompressionOptions, ImageFormat, LumisError, Optimizer};
 use crate::formats::validate_input_resources;
@@ -318,6 +318,8 @@ fn test_prefer_smaller_output_strips_icc_when_preserve_icc_is_false() {
 #[test]
 fn test_compressed_output_permissions_are_private() {
     use std::os::unix::fs::PermissionsExt;
+
+    use super::fixtures::write_sample_jpeg;
 
     let temp_dir = TempDir::new().unwrap();
     let input = temp_dir.path().join("source.jpg");
