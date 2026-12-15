@@ -81,9 +81,24 @@ jobs:
       - name: Install build dependencies
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           choco install -y nasm pkgconfiglite
-          vcpkg install dav1d:x64-windows-static-md
-          $pkgConfigDir = "$env:VCPKG_ROOT\installed\x64-windows-static-md\lib\pkgconfig"
+          $vcpkgRoot = if ($env:VCPKG_ROOT) {
+            $env:VCPKG_ROOT
+          } elseif ($env:VCPKG_INSTALLATION_ROOT) {
+            $env:VCPKG_INSTALLATION_ROOT
+          } else {
+            Split-Path -Parent (Get-Command vcpkg -ErrorAction Stop).Source
+          }
+          $env:VCPKG_ROOT = $vcpkgRoot
+          vcpkg install dav1d:x64-windows-static-md --vcpkg-root "$vcpkgRoot"
+          $pkgConfigDir = Join-Path $vcpkgRoot "installed\x64-windows-static-md\lib\pkgconfig"
+          if (-not (Test-Path (Join-Path $pkgConfigDir "dav1d.pc"))) {
+            throw "dav1d.pc not found in $pkgConfigDir"
+          }
+          $env:PKG_CONFIG_PATH = $pkgConfigDir
+          pkg-config --libs --cflags dav1d "dav1d >= 1.3.0"
+          "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "PKG_CONFIG_PATH=$pkgConfigDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Run Clippy and tests
