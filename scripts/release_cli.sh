@@ -13,8 +13,14 @@ TARGET_TRIPLE=""
 VERSION_OVERRIDE=""
 RELEASE_TAG=""
 RELEASE_REPO="${LUMIS_RELEASE_REPO:-haiyon/lumis}"
+DOWNLOAD_BASE_URL="${LUMIS_DOWNLOAD_BASE_URL:-https://dl.gloso.app/lumis/}"
+R2_BUCKET="${LUMIS_R2_BUCKET:-${GLOSO_R2_BUCKET:-}}"
+R2_PREFIX="${LUMIS_R2_PREFIX:-${GLOSO_R2_CLI_PREFIX:-lumis}}"
+R2_ENDPOINT="${LUMIS_R2_ENDPOINT:-${GLOSO_R2_ENDPOINT:-}}"
+R2_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:-${GLOSO_R2_ACCOUNT_ID:-}}"
 SIGN_IDENTITY="${DEVELOPER_ID_APPLICATION:-}"
 SKIP_TESTS=0
+UPLOAD_R2=0
 UPLOAD_RELEASE=0
 DRY_RUN=0
 
@@ -24,15 +30,19 @@ Usage: scripts/release_cli.sh [options]
 
 Options:
   --version <semver>       Override CLI version (default: read from Cargo.toml)
-  --tag <tag>              GitHub release tag (default: v<version>)
-  --repo <owner/repo>      GitHub release repository (default: $LUMIS_RELEASE_REPO or haiyon/lumis)
+  --tag <tag>              Release tag (default: v<version>)
+  --base-url <url>         Primary download base URL for latest.json (default: https://dl.gloso.app/lumis/)
+  --r2-bucket <name>       Cloudflare R2 bucket name (default: $LUMIS_R2_BUCKET or $GLOSO_R2_BUCKET)
+  --r2-prefix <prefix>     Cloudflare R2 key prefix (default: lumis)
+  --repo <owner/repo>      GitHub fallback release repository (default: $LUMIS_RELEASE_REPO or haiyon/lumis)
   --arch <mode>            macOS: arm64 | x86_64 | universal | all (default: all)
                            Linux: host | x86_64 | arm64 (default: host)
   --target <triple>        Explicit Rust target triple (overrides --arch)
   --out-dir <path>         Output directory for release archives (default: dist/cli)
   --sign-identity <id>     Optional macOS codesign identity (default: $DEVELOPER_ID_APPLICATION)
   --skip-tests             Skip cargo clippy & cargo test pre-flight
-  --upload                 Upload packaged archives & checksums via `gh release`
+  --upload-r2              Upload packaged archives, checksums & latest.json to Cloudflare R2 (primary)
+  --upload                 Upload packaged archives & checksums via `gh release` (GitHub fallback)
   --dry-run                Print commands without executing them
   -h, --help               Show this help message
 EOF
@@ -95,18 +105,26 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --version) VERSION_OVERRIDE="$2"; shift 2 ;;
     --tag) RELEASE_TAG="$2"; shift 2 ;;
+    --base-url) DOWNLOAD_BASE_URL="$2"; shift 2 ;;
+    --r2-bucket) R2_BUCKET="$2"; shift 2 ;;
+    --r2-prefix) R2_PREFIX="$2"; shift 2 ;;
     --repo) RELEASE_REPO="$2"; shift 2 ;;
     --arch) ARCH_MODE="$2"; shift 2 ;;
     --target) TARGET_TRIPLE="$2"; shift 2 ;;
     --out-dir) OUT_DIR="$2"; shift 2 ;;
     --sign-identity) SIGN_IDENTITY="$2"; shift 2 ;;
     --skip-tests) SKIP_TESTS=1; shift ;;
+    --upload-r2) UPLOAD_R2=1; shift ;;
     --upload) UPLOAD_RELEASE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Error: Unknown option: $1" >&2; usage; exit 1 ;;
   esac
 done
+
+DOWNLOAD_BASE_URL="${DOWNLOAD_BASE_URL%/}"
+R2_PREFIX="${R2_PREFIX#/}"
+R2_PREFIX="${R2_PREFIX%/}"
 
 if [[ "${HOST_OS}" == "Darwin" ]]; then
   export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
@@ -272,6 +290,7 @@ else
 fi
 
 CHECKSUMS_FILE="${OUT_DIR}/lumis-${CLI_VERSION}-checksums.txt"
+MANIFEST_FILE="${OUT_DIR}/latest.json"
 if [[ "${DRY_RUN}" -eq 0 ]]; then
   if command -v sha256sum >/dev/null 2>&1; then
     (cd "${OUT_DIR}" && sha256sum "${ARCHIVE_NAMES[@]}" > "$(basename "${CHECKSUMS_FILE}")")
@@ -280,8 +299,103 @@ if [[ "${DRY_RUN}" -eq 0 ]]; then
   fi
   PACKAGED_FILES+=("${CHECKSUMS_FILE}")
   echo "==> Wrote combined checksums: ${CHECKSUMS_FILE}"
+
+  python3 - "${MANIFEST_FILE}" "${RELEASE_TAG}" "${CLI_VERSION}" "${DOWNLOAD_BASE_URL}" "${PACKAGED_FILES[@]}" <<'PY'
+import datetime
+import hashlib
+import json
+import os
+import sys
+
+manifest_path, tag_name, version, base_url = sys.argv[1:5]
+files = sys.argv[5:]
+base_url = base_url.rstrip("/")
+
+assets = []
+for path in files:
+    name = os.path.basename(path)
+    with open(path, "rb") as fh:
+        digest = hashlib.sha256(fh.read()).hexdigest()
+    assets.append({
+        "name": name,
+        "browser_download_url": f"{base_url}/{name}",
+        "size": os.path.getsize(path),
+        "sha256": digest,
+    })
+
+payload = {
+    "tag_name": tag_name,
+    "version": version,
+    "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "assets": assets,
+}
+
+with open(manifest_path, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, indent=2)
+    fh.write("\n")
+PY
+  echo "==> Wrote R2 release manifest: ${MANIFEST_FILE}"
 else
   echo "[dry-run] write combined checksums to ${CHECKSUMS_FILE}"
+  echo "[dry-run] write release manifest to ${MANIFEST_FILE}"
+fi
+
+upload_r2_object() {
+  local src_file="$1"
+  local key="$2"
+  local content_type="$3"
+  local cache_control="$4"
+
+  if [[ -z "${R2_BUCKET}" ]]; then
+    echo "Error: Cloudflare R2 bucket not configured. Pass --r2-bucket or set LUMIS_R2_BUCKET / GLOSO_R2_BUCKET." >&2
+    exit 1
+  fi
+
+  local object_ref="${R2_BUCKET}/${key}"
+  if command -v wrangler >/dev/null 2>&1; then
+    run_cmd wrangler r2 object put "${object_ref}" \
+      --remote \
+      --file "${src_file}" \
+      --content-type "${content_type}" \
+      --cache-control "${cache_control}"
+  elif command -v rclone >/dev/null 2>&1 && [[ -n "${LUMIS_R2_RCLONE_REMOTE:-${GLOSO_R2_RCLONE_REMOTE:-}}" ]]; then
+    local rclone_remote="${LUMIS_R2_RCLONE_REMOTE:-${GLOSO_R2_RCLONE_REMOTE}}"
+    run_cmd rclone copyto "${src_file}" "${rclone_remote}:${object_ref}" \
+      --header-upload "Cache-Control: ${cache_control}" \
+      --header-upload "Content-Type: ${content_type}"
+  elif command -v aws >/dev/null 2>&1; then
+    local endpoint="${R2_ENDPOINT}"
+    if [[ -z "${endpoint}" && -n "${R2_ACCOUNT_ID}" ]]; then
+      endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+    fi
+    if [[ -z "${endpoint}" ]]; then
+      echo "Error: Set LUMIS_R2_ENDPOINT (or CLOUDFLARE_ACCOUNT_ID) when uploading to R2 via aws cli." >&2
+      exit 1
+    fi
+    run_cmd aws s3 cp "${src_file}" "s3://${object_ref}" \
+      --endpoint-url "${endpoint}" \
+      --content-type "${content_type}" \
+      --cache-control "${cache_control}"
+  else
+    echo "Error: No Cloudflare R2 upload tool found (install wrangler, rclone, or aws cli)." >&2
+    exit 1
+  fi
+}
+
+if [[ "${UPLOAD_R2}" -eq 1 ]]; then
+  echo "==> Publishing ${RELEASE_TAG} to Cloudflare R2 (${R2_BUCKET}/${R2_PREFIX})"
+  for file_path in "${PACKAGED_FILES[@]}"; do
+    file_name="$(basename "${file_path}")"
+    key="${R2_PREFIX:+${R2_PREFIX}/}${file_name}"
+    case "${file_name}" in
+      *.tar.gz) content_type="application/gzip" ;;
+      *.sha256|*.txt) content_type="text/plain; charset=utf-8" ;;
+      *) content_type="application/octet-stream" ;;
+    esac
+    upload_r2_object "${file_path}" "${key}" "${content_type}" "public, max-age=31536000, immutable"
+  done
+  manifest_key="${R2_PREFIX:+${R2_PREFIX}/}latest.json"
+  upload_r2_object "${MANIFEST_FILE}" "${manifest_key}" "application/json; charset=utf-8" "public, max-age=300"
 fi
 
 if [[ "${UPLOAD_RELEASE}" -eq 1 ]]; then
@@ -289,7 +403,7 @@ if [[ "${UPLOAD_RELEASE}" -eq 1 ]]; then
     echo "Error: GitHub CLI (gh) is required for --upload" >&2
     exit 1
   fi
-  echo "==> Publishing ${RELEASE_TAG} to ${RELEASE_REPO}"
+  echo "==> Publishing ${RELEASE_TAG} to GitHub fallback (${RELEASE_REPO})"
   if gh release view "${RELEASE_TAG}" --repo "${RELEASE_REPO}" >/dev/null 2>&1; then
     run_cmd gh release upload "${RELEASE_TAG}" --repo "${RELEASE_REPO}" --clobber "${PACKAGED_FILES[@]}"
   else
