@@ -358,18 +358,13 @@ upload_r2_object() {
       --file "${src_file}" \
       --content-type "${content_type}" \
       --cache-control "${cache_control}"
-  elif command -v rclone >/dev/null 2>&1 && [[ -n "${LUMIS_R2_RCLONE_REMOTE:-}" ]]; then
-    local rclone_remote="${LUMIS_R2_RCLONE_REMOTE}"
-    run_cmd rclone copyto "${src_file}" "${rclone_remote}:${object_ref}" \
-      --header-upload "Cache-Control: ${cache_control}" \
-      --header-upload "Content-Type: ${content_type}"
   elif command -v aws >/dev/null 2>&1; then
     local endpoint="${R2_ENDPOINT}"
     if [[ -z "${endpoint}" && -n "${R2_ACCOUNT_ID}" ]]; then
       endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
     fi
     if [[ -z "${endpoint}" ]]; then
-      echo "Error: Set LUMIS_R2_ENDPOINT (or CLOUDFLARE_ACCOUNT_ID) when uploading to R2 via aws cli." >&2
+      echo "Error: Set LUMIS_R2_ENDPOINT (or R2_ACCOUNT_ID / CLOUDFLARE_ACCOUNT_ID) when uploading to R2 via aws cli." >&2
       exit 1
     fi
     run_cmd env \
@@ -377,11 +372,11 @@ upload_r2_object() {
       AWS_REQUEST_CHECKSUM_CALCULATION="${AWS_REQUEST_CHECKSUM_CALCULATION:-when_required}" \
       AWS_RESPONSE_CHECKSUM_VALIDATION="${AWS_RESPONSE_CHECKSUM_VALIDATION:-when_required}" \
       aws s3 cp "${src_file}" "s3://${object_ref}" \
-        --endpoint-url "${endpoint}" \
+        --endpoint-url "${endpoint%/}" \
         --content-type "${content_type}" \
         --cache-control "${cache_control}"
   else
-    echo "Error: No Cloudflare R2 upload tool found (install wrangler, rclone, or aws cli)." >&2
+    echo "Error: No Cloudflare R2 upload tool found (install wrangler or aws cli)." >&2
     exit 1
   fi
 }
