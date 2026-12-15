@@ -372,10 +372,14 @@ upload_r2_object() {
       echo "Error: Set LUMIS_R2_ENDPOINT (or CLOUDFLARE_ACCOUNT_ID) when uploading to R2 via aws cli." >&2
       exit 1
     fi
-    run_cmd aws s3 cp "${src_file}" "s3://${object_ref}" \
-      --endpoint-url "${endpoint}" \
-      --content-type "${content_type}" \
-      --cache-control "${cache_control}"
+    run_cmd env \
+      AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-auto}" \
+      AWS_REQUEST_CHECKSUM_CALCULATION="${AWS_REQUEST_CHECKSUM_CALCULATION:-when_required}" \
+      AWS_RESPONSE_CHECKSUM_VALIDATION="${AWS_RESPONSE_CHECKSUM_VALIDATION:-when_required}" \
+      aws s3 cp "${src_file}" "s3://${object_ref}" \
+        --endpoint-url "${endpoint}" \
+        --content-type "${content_type}" \
+        --cache-control "${cache_control}"
   else
     echo "Error: No Cloudflare R2 upload tool found (install wrangler, rclone, or aws cli)." >&2
     exit 1

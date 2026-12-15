@@ -10,6 +10,11 @@ on:
         description: "Release tag (e.g. v0.1.0)"
         required: true
         type: string
+      publish_r2:
+        description: "Upload release artifacts and latest.json to Cloudflare R2"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -280,22 +285,136 @@ jobs:
           path: dist/staging
           merge-multiple: true
 
-      - name: Generate unified checksums
+      - name: Generate unified checksums and R2 manifest
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          LUMIS_DOWNLOAD_BASE_URL: ${{ vars.LUMIS_DOWNLOAD_BASE_URL || 'https://dl.gloso.app/lumis/' }}
         run: |
+          set -euo pipefail
           VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
-          cd dist/staging
-          shopt -s nullglob
-          sha256sum *.tar.gz *.zip > "lumis-${VERSION}-checksums.txt"
+          (
+            cd dist/staging
+            shopt -s nullglob
+            sha256sum *.tar.gz *.zip > "lumis-${VERSION}-checksums.txt"
+          )
+          python3 - "dist/latest.json" "${RELEASE_TAG}" "${VERSION}" "${LUMIS_DOWNLOAD_BASE_URL}" dist/staging <<'PY'
+          import datetime
+          import hashlib
+          import json
+          import os
+          import sys
 
-      - name: Publish GitHub Release
+          manifest_path, tag_name, version, base_url, staging_dir = sys.argv[1:6]
+          base_url = base_url.rstrip("/")
+
+          assets = []
+          for name in sorted(os.listdir(staging_dir)):
+              path = os.path.join(staging_dir, name)
+              if not os.path.isfile(path):
+                  continue
+              with open(path, "rb") as fh:
+                  digest = hashlib.sha256(fh.read()).hexdigest()
+              assets.append({
+                  "name": name,
+                  "browser_download_url": f"{base_url}/{name}",
+                  "size": os.path.getsize(path),
+                  "sha256": digest,
+              })
+
+          if not assets:
+              raise SystemExit("error: no release artifacts found in dist/staging")
+
+          payload = {
+              "tag_name": tag_name,
+              "version": version,
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "assets": assets,
+          }
+
+          with open(manifest_path, "w", encoding="utf-8") as fh:
+              json.dump(payload, fh, indent=2)
+              fh.write("\n")
+          PY
+          echo "Generated dist/latest.json ($(wc -c < dist/latest.json) bytes)"
+
+      - name: Publish to Cloudflare R2 (primary)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_r2 }}
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || secrets.R2_BUCKET }}
+          R2_PREFIX: ${{ vars.R2_CLI_PREFIX || 'lumis' }}
+          LUMIS_DOWNLOAD_BASE_URL: ${{ vars.LUMIS_DOWNLOAD_BASE_URL || 'https://dl.gloso.app/lumis/' }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          set -euo pipefail
+          if [[ -z "${R2_ACCOUNT_ID}" || -z "${R2_BUCKET}" || -z "${AWS_ACCESS_KEY_ID}" || -z "${AWS_SECRET_ACCESS_KEY}" ]]; then
+            echo "::warning::Skipping Cloudflare R2 upload: configure R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY."
+            exit 0
+          fi
+
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          PREFIX="${R2_PREFIX#/}"
+          PREFIX="${PREFIX%/}"
+          BASE_URL="${LUMIS_DOWNLOAD_BASE_URL%/}"
+
+          for file_path in dist/staging/*; do
+            [[ -f "${file_path}" ]] || continue
+            file_name="$(basename "${file_path}")"
+            key="${PREFIX:+${PREFIX}/}${file_name}"
+            case "${file_name}" in
+              *.tar.gz) content_type="application/gzip" ;;
+              *.zip) content_type="application/zip" ;;
+              *.sha256|*.txt) content_type="text/plain; charset=utf-8" ;;
+              *) content_type="application/octet-stream" ;;
+            esac
+            aws s3 cp "${file_path}" "s3://${R2_BUCKET}/${key}" \
+              --endpoint-url "${ENDPOINT}" \
+              --content-type "${content_type}" \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+
+          if [[ "${RELEASE_TAG}" != *-* ]]; then
+            manifest_key="${PREFIX:+${PREFIX}/}latest.json"
+            aws s3 cp "dist/latest.json" "s3://${R2_BUCKET}/${manifest_key}" \
+              --endpoint-url "${ENDPOINT}" \
+              --content-type "application/json; charset=utf-8" \
+              --cache-control "public, max-age=300"
+            echo "Updated ${BASE_URL}/latest.json for ${RELEASE_TAG}"
+          else
+            echo "Skipping latest.json update for prerelease tag ${RELEASE_TAG}"
+          fi
+
+          {
+            echo "### Cloudflare R2 Release (${RELEASE_TAG})"
+            echo "- Bucket: \`${R2_BUCKET}/${PREFIX}\`"
+            echo "- Primary Base URL: ${BASE_URL}/"
+            if [[ "${RELEASE_TAG}" != *-* ]]; then
+              echo "- Manifest: updated \`latest.json\`"
+            else
+              echo "- Manifest: skipped (prerelease)"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Publish GitHub Release (fallback mirror)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          set -euo pipefail
+          PRERELEASE_FLAG=()
+          if [[ "${RELEASE_TAG}" == *-* ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" --clobber dist/staging/*
           else
             gh release create "${RELEASE_TAG}" \
+              "${PRERELEASE_FLAG[@]}" \
               --title "lumis ${RELEASE_TAG}" \
               --generate-notes \
               dist/staging/*
