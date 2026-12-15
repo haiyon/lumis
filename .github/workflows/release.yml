@@ -1,4 +1,4 @@
-name: Release CLI
+name: Release
 
 on:
   push:
@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 jobs:
-  build-macos:
+  build-apple:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,23 +24,130 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
 
       - name: Install build dependencies
-        run: brew install nasm pkg-config dav1d
+        run: brew install nasm meson ninja pkg-config
 
-      - name: Package macOS CLI archives
-        env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      - name: Build Apple XCFrameworks & Swift UniFFI bindings
         run: |
-          chmod +x scripts/release_cli.sh
-          ./scripts/release_cli.sh --arch all --tag "${RELEASE_TAG}" --out-dir dist/cli
-          rm -f dist/cli/*-checksums.txt
+          chmod +x scripts/build_xcframework.sh scripts/validate_uniffi_bindings.sh
+          ./scripts/build_xcframework.sh \
+            --include-ios \
+            --package-dir dist/LumisImage \
+            --dav1d-install-root dist/dav1d
+
+      - name: Run Clippy and tests
+        run: |
+          HOST_TRIPLE="$(uname -m | sed 's/arm64/aarch64/')-apple-darwin"
+          export PKG_CONFIG_PATH="$PWD/dist/dav1d/${HOST_TRIPLE}/release/lib/pkgconfig"
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --locked
+
+      - name: Build standalone macOS CLI & package Apple artifacts
+        run: |
+          set -euo pipefail
+          VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+          OUT_DIR="$PWD/dist/release"
+          mkdir -p "$OUT_DIR"
+
+          export MACOSX_DEPLOYMENT_TARGET=12.0
+          export PKG_CONFIG_ALLOW_CROSS=1
+          export SYSTEM_DEPS_DAV1D_BUILD_INTERNAL=never
+
+          build_macos_cli() {
+            local triple="$1"
+            local sdk_path
+            sdk_path="$(xcrun --sdk macosx --show-sdk-path)"
+            local clang_target
+            case "$triple" in
+              aarch64-apple-darwin) clang_target="arm64-apple-macos12.0" ;;
+              x86_64-apple-darwin) clang_target="x86_64-apple-macos12.0" ;;
+            esac
+            env \
+              CC="clang -target ${clang_target} -isysroot ${sdk_path}" \
+              CXX="clang++ -target ${clang_target} -isysroot ${sdk_path}" \
+              CFLAGS="-target ${clang_target} -isysroot ${sdk_path} -mmacosx-version-min=12.0" \
+              CXXFLAGS="-target ${clang_target} -isysroot ${sdk_path} -mmacosx-version-min=12.0" \
+              LDFLAGS="-target ${clang_target} -isysroot ${sdk_path} -mmacosx-version-min=12.0" \
+              RUSTFLAGS="-C link-arg=-mmacosx-version-min=12.0" \
+              PKG_CONFIG_PATH="$PWD/dist/dav1d/${triple}/release/lib/pkgconfig" \
+              cargo build --release --locked --package lumis --bin lumis --target "$triple"
+
+            if otool -L "target/${triple}/release/lumis" | grep -E '/opt/homebrew|/usr/local'; then
+              echo "error: non-portable dylib dependency detected in ${triple} lumis CLI" >&2
+              exit 1
+            fi
+          }
+
+          write_sha256() {
+            (cd "$OUT_DIR" && shasum -a 256 "$1" > "$1.sha256")
+          }
+
+          package_cli_tarball() {
+            local bin_path="$1"
+            local arch_label="$2"
+            local archive="lumis-${VERSION}-darwin-${arch_label}.tar.gz"
+            local stage
+            stage="$(mktemp -d)"
+            cp "$bin_path" "$stage/lumis"
+            chmod 0755 "$stage/lumis"
+            tar -czf "$OUT_DIR/$archive" -C "$stage" lumis
+            rm -rf "$stage"
+            write_sha256 "$archive"
+          }
+
+          package_macos_lib() {
+            local triple="$1"
+            local arch_label="$2"
+            local archive="liblumis_image-${VERSION}-darwin-${arch_label}.tar.gz"
+            local stage
+            stage="$(mktemp -d)"
+            cp "target/${triple}/release/liblumis_image.dylib" "$stage/liblumis_image.dylib"
+            install_name_tool -id "@rpath/liblumis_image.dylib" "$stage/liblumis_image.dylib"
+            cp "target/${triple}/release/liblumis_image.a" "$stage/liblumis_image.a"
+            cp "dist/LumisImage/Sources/LumisImage/LumisImageFFI.h" "$stage/LumisImageFFI.h"
+            tar -czf "$OUT_DIR/$archive" -C "$stage" liblumis_image.dylib liblumis_image.a LumisImageFFI.h
+            rm -rf "$stage"
+            write_sha256 "$archive"
+          }
+
+          build_macos_cli aarch64-apple-darwin
+          build_macos_cli x86_64-apple-darwin
+
+          package_cli_tarball "target/aarch64-apple-darwin/release/lumis" arm64
+          package_cli_tarball "target/x86_64-apple-darwin/release/lumis" x86_64
+
+          UNIVERSAL_STAGE="$(mktemp -d)"
+          lipo -create \
+            "target/aarch64-apple-darwin/release/lumis" \
+            "target/x86_64-apple-darwin/release/lumis" \
+            -output "$UNIVERSAL_STAGE/lumis"
+          package_cli_tarball "$UNIVERSAL_STAGE/lumis" universal
+          rm -rf "$UNIVERSAL_STAGE"
+
+          package_macos_lib aarch64-apple-darwin arm64
+          package_macos_lib x86_64-apple-darwin x86_64
+
+          ditto -c -k --sequesterRsrc --keepParent \
+            "dist/LumisImage/Artifacts/LumisImageFFI.xcframework" \
+            "$OUT_DIR/LumisImageFFI-${VERSION}.xcframework.zip"
+          write_sha256 "LumisImageFFI-${VERSION}.xcframework.zip"
+
+          ditto -c -k --sequesterRsrc --keepParent \
+            "dist/LumisImage/Artifacts/Dav1dFFI.xcframework" \
+            "$OUT_DIR/Dav1dFFI-${VERSION}.xcframework.zip"
+          write_sha256 "Dav1dFFI-${VERSION}.xcframework.zip"
+
+          tar -czf "$OUT_DIR/LumisImage-swift-${VERSION}.tar.gz" \
+            -C "dist/LumisImage/Sources/LumisImage" \
+            LumisImage.swift LumisImageFFI.h LumisImageFFI.modulemap
+          write_sha256 "LumisImage-swift-${VERSION}.tar.gz"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: cli-macos
-          path: dist/cli/*
+          name: release-apple
+          path: dist/release/*
 
   build-linux:
     runs-on: ubuntu-latest
@@ -55,18 +162,41 @@ jobs:
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y nasm pkg-config libdav1d-dev
 
-      - name: Package Linux CLI archive
-        env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      - name: Run Clippy and tests
         run: |
-          chmod +x scripts/release_cli.sh
-          ./scripts/release_cli.sh --arch x86_64 --tag "${RELEASE_TAG}" --out-dir dist/cli
-          rm -f dist/cli/*-checksums.txt
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --locked
+
+      - name: Build and package Linux CLI & native library
+        run: |
+          set -euo pipefail
+          VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+          OUT_DIR="$PWD/dist/release"
+          mkdir -p "$OUT_DIR"
+
+          cargo build --release --locked --package lumis --bin lumis
+          cargo build --release --locked --package lumis_image --lib
+
+          CLI_ARCHIVE="lumis-${VERSION}-linux-x86_64.tar.gz"
+          CLI_STAGE="$(mktemp -d)"
+          cp target/release/lumis "$CLI_STAGE/lumis"
+          chmod 0755 "$CLI_STAGE/lumis"
+          tar -czf "$OUT_DIR/$CLI_ARCHIVE" -C "$CLI_STAGE" lumis
+          rm -rf "$CLI_STAGE"
+          (cd "$OUT_DIR" && sha256sum "$CLI_ARCHIVE" > "$CLI_ARCHIVE.sha256")
+
+          LIB_ARCHIVE="liblumis_image-${VERSION}-linux-x86_64.tar.gz"
+          LIB_STAGE="$(mktemp -d)"
+          cp target/release/liblumis_image.so "$LIB_STAGE/liblumis_image.so"
+          cp target/release/liblumis_image.a "$LIB_STAGE/liblumis_image.a"
+          tar -czf "$OUT_DIR/$LIB_ARCHIVE" -C "$LIB_STAGE" liblumis_image.so liblumis_image.a
+          rm -rf "$LIB_STAGE"
+          (cd "$OUT_DIR" && sha256sum "$LIB_ARCHIVE" > "$LIB_ARCHIVE.sha256")
 
       - uses: actions/upload-artifact@v4
         with:
-          name: cli-linux
-          path: dist/cli/*
+          name: release-linux
+          path: dist/release/*
 
   build-windows:
     runs-on: windows-latest
@@ -107,25 +237,40 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace --locked
 
-      - name: Package Windows CLI archive
+      - name: Build and package Windows CLI & native library
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           cargo build --release --locked --package lumis --bin lumis
+          cargo build --release --locked --package lumis_image --lib
+
           $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          New-Item -ItemType Directory -Force -Path dist/cli | Out-Null
-          $archiveName = "lumis-$version-windows-x86_64.zip"
-          $archivePath = "dist/cli/$archiveName"
-          Compress-Archive -Path target/release/lumis.exe -DestinationPath $archivePath -Force
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $archivePath).Hash.ToLowerInvariant()
-          "$hash  $archiveName" | Out-File -FilePath "$archivePath.sha256" -Encoding ascii -NoNewline
+          New-Item -ItemType Directory -Force -Path dist/release | Out-Null
+
+          $cliArchive = "lumis-$version-windows-x86_64.zip"
+          $cliPath = "dist/release/$cliArchive"
+          Compress-Archive -Path target/release/lumis.exe -DestinationPath $cliPath -Force
+          $cliHash = (Get-FileHash -Algorithm SHA256 -Path $cliPath).Hash.ToLowerInvariant()
+          "$cliHash  $cliArchive" | Out-File -FilePath "$cliPath.sha256" -Encoding ascii -NoNewline
+
+          $libArchive = "liblumis_image-$version-windows-x86_64.zip"
+          $libPath = "dist/release/$libArchive"
+          $libFiles = @(
+            "target/release/lumis_image.dll",
+            "target/release/lumis_image.dll.lib",
+            "target/release/lumis_image.lib"
+          ) | Where-Object { Test-Path $_ }
+          Compress-Archive -Path $libFiles -DestinationPath $libPath -Force
+          $libHash = (Get-FileHash -Algorithm SHA256 -Path $libPath).Hash.ToLowerInvariant()
+          "$libHash  $libArchive" | Out-File -FilePath "$libPath.sha256" -Encoding ascii -NoNewline
 
       - uses: actions/upload-artifact@v4
         with:
-          name: cli-windows
-          path: dist/cli/*
+          name: release-windows
+          path: dist/release/*
 
   publish:
-    needs: [build-macos, build-linux, build-windows]
+    needs: [build-apple, build-linux, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -139,7 +284,8 @@ jobs:
         run: |
           VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
           cd dist/staging
-          sha256sum lumis-"${VERSION}"-*.tar.gz lumis-"${VERSION}"-*.zip > "lumis-${VERSION}-checksums.txt"
+          shopt -s nullglob
+          sha256sum *.tar.gz *.zip > "lumis-${VERSION}-checksums.txt"
 
       - name: Publish GitHub Release
         env:

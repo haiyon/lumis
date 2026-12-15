@@ -14,6 +14,7 @@ RUST_TARGETS=(
 )
 INCLUDE_IOS=0
 SANITIZE_ONLY=0
+DAV1D_INSTALL_ROOT=""
 IPHONEOS_DEPLOYMENT_TARGET=16.0
 MIN_IOS_FLAG="-miphoneos-version-min=${IPHONEOS_DEPLOYMENT_TARGET}"
 MIN_IOS_SIM_FLAG="-mios-simulator-version-min=${IPHONEOS_DEPLOYMENT_TARGET}"
@@ -35,6 +36,7 @@ Options:
   --package-dir <path>           Destination Swift package directory
                                  (default: $LUMIS_SWIFT_PACKAGE_DIR or dist/LumisImage)
   --include-ios                  Include aarch64-apple-ios and aarch64-apple-ios-sim slices
+  --dav1d-install-root <path>    Preserve per-target static dav1d installs under <path>
   --sanitize-generated-bindings  Sanitize existing generated bindings in --package-dir and exit
   -h, --help                     Show this help message
 EOF
@@ -50,6 +52,10 @@ while [[ $# -gt 0 ]]; do
       INCLUDE_IOS=1
       RUST_TARGETS+=("aarch64-apple-ios" "aarch64-apple-ios-sim")
       shift
+      ;;
+    --dav1d-install-root)
+      DAV1D_INSTALL_ROOT="${2:-}"
+      shift 2
       ;;
     --sanitize-generated-bindings)
       SANITIZE_ONLY=1
@@ -85,7 +91,14 @@ TEMP_DAV1D_HEADERS="$(mktemp -d)"
 TEMP_LIB="$(mktemp -d)"
 TEMP_DAV1D_LIB="$(mktemp -d)"
 TEMP_DAV1D_SOURCE="$(mktemp -d)"
-TEMP_DAV1D_ROOT="$(mktemp -d)"
+if [[ -n "$DAV1D_INSTALL_ROOT" ]]; then
+  mkdir -p "$DAV1D_INSTALL_ROOT"
+  DAV1D_WORK_ROOT="$(cd "$DAV1D_INSTALL_ROOT" && pwd)"
+  TEMP_DAV1D_ROOT=""
+else
+  TEMP_DAV1D_ROOT="$(mktemp -d)"
+  DAV1D_WORK_ROOT="$TEMP_DAV1D_ROOT"
+fi
 ACTIVE_PUBLISH_TX=""
 PUBLISH_TX_PAIRS=""
 
@@ -121,7 +134,10 @@ cleanup_on_exit() {
   if [[ -n "${ACTIVE_PUBLISH_TX:-}" || -n "${PUBLISH_TX_PAIRS:-}" ]]; then
     rollback_active_publish_tx || true
   fi
-  rm -rf "$TEMP_GEN" "$TEMP_HEADERS" "$TEMP_DAV1D_HEADERS" "$TEMP_LIB" "$TEMP_DAV1D_LIB" "$TEMP_DAV1D_SOURCE" "$TEMP_DAV1D_ROOT"
+  rm -rf "$TEMP_GEN" "$TEMP_HEADERS" "$TEMP_DAV1D_HEADERS" "$TEMP_LIB" "$TEMP_DAV1D_LIB" "$TEMP_DAV1D_SOURCE"
+  if [[ -n "${TEMP_DAV1D_ROOT:-}" ]]; then
+    rm -rf "$TEMP_DAV1D_ROOT"
+  fi
   exit "$exit_status"
 }
 
@@ -181,7 +197,7 @@ sdk_path_for_rust_target() {
 }
 
 dav1d_install_dir_for_target() {
-  echo "$TEMP_DAV1D_ROOT/$1/release"
+  echo "$DAV1D_WORK_ROOT/$1/release"
 }
 
 dav1d_pkgconfig_dir_for_target() {
@@ -191,28 +207,46 @@ dav1d_pkgconfig_dir_for_target() {
 write_dav1d_cross_file() {
   local rust_target="$1"
   local output_path="$2"
+  local clang_target min_flag sdk_path cpu_family cpu
+  clang_target="$(clang_target_for_rust_target "$rust_target")"
+  min_flag="$(min_version_flag_for_rust_target "$rust_target")"
+  sdk_path="$(sdk_path_for_rust_target "$rust_target")"
+
+  case "$rust_target" in
+    x86_64-apple-darwin)
+      cpu_family="x86_64"
+      cpu="x86_64"
+      ;;
+    aarch64-apple-darwin|aarch64-apple-ios|aarch64-apple-ios-sim)
+      cpu_family="aarch64"
+      cpu="aarch64"
+      ;;
+    *)
+      echo "error: unsupported cross target $rust_target" >&2
+      exit 1
+      ;;
+  esac
 
   cat >"$output_path" <<EOF
 [binaries]
-c = ['clang', '-target', 'x86_64-apple-macos${MACOSX_DEPLOYMENT_TARGET}']
-cpp = ['clang++', '-target', 'x86_64-apple-macos${MACOSX_DEPLOYMENT_TARGET}']
-objc = ['clang', '-target', 'x86_64-apple-macos${MACOSX_DEPLOYMENT_TARGET}']
+c = ['clang', '-target', '${clang_target}', '-isysroot', '${sdk_path}']
+cpp = ['clang++', '-target', '${clang_target}', '-isysroot', '${sdk_path}']
+objc = ['clang', '-target', '${clang_target}', '-isysroot', '${sdk_path}']
 ar = 'ar'
 strip = 'strip'
 pkg-config = 'pkg-config'
 nasm = 'nasm'
-exe_wrapper = ['arch', '-x86_64']
 
 [built-in options]
-c_args = ['${MIN_MACOS_FLAG}']
-cpp_args = ['${MIN_MACOS_FLAG}']
-c_link_args = ['${MIN_MACOS_FLAG}']
-cpp_link_args = ['${MIN_MACOS_FLAG}']
+c_args = ['${min_flag}']
+cpp_args = ['${min_flag}']
+c_link_args = ['${min_flag}']
+cpp_link_args = ['${min_flag}']
 
 [host_machine]
 system = 'darwin'
-cpu_family = 'x86_64'
-cpu = 'x86_64'
+cpu_family = '${cpu_family}'
+cpu = '${cpu}'
 endian = 'little'
 EOF
 }
@@ -282,14 +316,14 @@ prepare_dav1d_source() {
 
 build_dav1d_target() {
   local rust_target="$1"
-  local clang_target
-  local target_root
-  local build_dir
-  local install_dir
-  local cross_file
+  local host_target clang_target min_flag sdk_path
+  local target_root build_dir install_dir cross_file
   local dav1d_asm_option="-Denable_asm=true"
+  host_target="$(rust_target_for_host)"
   clang_target="$(clang_target_for_rust_target "$rust_target")"
-  target_root="$TEMP_DAV1D_ROOT/$rust_target"
+  min_flag="$(min_version_flag_for_rust_target "$rust_target")"
+  sdk_path="$(sdk_path_for_rust_target "$rust_target")"
+  target_root="$DAV1D_WORK_ROOT/$rust_target"
   build_dir="$target_root/build"
   install_dir="$target_root/release"
 
@@ -297,8 +331,10 @@ build_dav1d_target() {
   mkdir -p "$target_root"
 
   echo "Building dav1d for ${rust_target}..."
-  if [[ "$rust_target" == "x86_64-apple-darwin" ]]; then
-    dav1d_asm_option="-Denable_asm=false"
+  if [[ "$rust_target" != "$host_target" ]]; then
+    if [[ "$rust_target" == "x86_64-apple-darwin" ]]; then
+      dav1d_asm_option="-Denable_asm=false"
+    fi
     cross_file="$target_root/meson-cross.ini"
     write_dav1d_cross_file "$rust_target" "$cross_file"
 
@@ -315,12 +351,12 @@ build_dav1d_target() {
       "$TEMP_DAV1D_SOURCE"
   else
     env \
-      CC="clang -target ${clang_target}" \
-      CXX="clang++ -target ${clang_target}" \
-      CPPFLAGS="${MIN_MACOS_FLAG}" \
-      CFLAGS="-target ${clang_target} ${MIN_MACOS_FLAG}" \
-      CXXFLAGS="-target ${clang_target} ${MIN_MACOS_FLAG}" \
-      LDFLAGS="-target ${clang_target} ${MIN_MACOS_FLAG}" \
+      CC="clang -target ${clang_target} -isysroot ${sdk_path}" \
+      CXX="clang++ -target ${clang_target} -isysroot ${sdk_path}" \
+      CPPFLAGS="${min_flag}" \
+      CFLAGS="-target ${clang_target} -isysroot ${sdk_path} ${min_flag}" \
+      CXXFLAGS="-target ${clang_target} -isysroot ${sdk_path} ${min_flag}" \
+      LDFLAGS="-target ${clang_target} -isysroot ${sdk_path} ${min_flag}" \
       meson setup \
         --buildtype release \
         "$dav1d_asm_option" \
