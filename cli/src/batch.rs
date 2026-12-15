@@ -26,6 +26,12 @@ pub(crate) struct BatchReport {
     pub(crate) results: Vec<BatchItemReport>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum BatchDestination {
+    Directory(PathBuf),
+    InPlace,
+}
+
 #[derive(Serialize)]
 pub(crate) struct BatchDryRunItem {
     pub(crate) input: String,
@@ -35,7 +41,9 @@ pub(crate) struct BatchDryRunItem {
 #[derive(Serialize)]
 pub(crate) struct BatchDryRunReport {
     pub(crate) dry_run: bool,
-    pub(crate) output_dir: String,
+    pub(crate) in_place: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) output_dir: Option<String>,
     pub(crate) total_items: usize,
     pub(crate) items: Vec<BatchDryRunItem>,
 }
@@ -63,16 +71,28 @@ pub(crate) enum BatchItemReport {
     },
 }
 
-pub(crate) fn build_dry_run_report(entries: &[BatchEntry], output_dir: &Path) -> BatchDryRunReport {
+pub(crate) fn build_dry_run_report(
+    entries: &[BatchEntry],
+    destination: &BatchDestination,
+) -> BatchDryRunReport {
+    let (in_place, output_dir) = match destination {
+        BatchDestination::Directory(dir) => (false, Some(dir.display().to_string())),
+        BatchDestination::InPlace => (true, None),
+    };
     BatchDryRunReport {
         dry_run: true,
-        output_dir: output_dir.display().to_string(),
+        in_place,
+        output_dir,
         total_items: entries.len(),
         items: entries
             .iter()
             .map(|entry| BatchDryRunItem {
                 input: entry.input_path.display().to_string(),
-                output_stem: entry.output_stem.display().to_string(),
+                output_stem: if in_place {
+                    entry.input_path.display().to_string()
+                } else {
+                    entry.output_stem.display().to_string()
+                },
             })
             .collect(),
     }
@@ -80,7 +100,7 @@ pub(crate) fn build_dry_run_report(entries: &[BatchEntry], output_dir: &Path) ->
 
 pub(crate) fn run_batch(
     entries: &[BatchEntry],
-    output_dir: &Path,
+    destination: &BatchDestination,
     options: CompressionOptions,
     workers: Option<usize>,
     include_metrics: bool,
@@ -89,20 +109,65 @@ pub(crate) fn run_batch(
     Ok(pool.install(|| {
         entries
             .par_iter()
-            .map(|entry| process_batch_item(entry, output_dir, &options, include_metrics))
+            .map(|entry| process_batch_item(entry, destination, &options, include_metrics))
             .collect()
     }))
 }
 
+fn is_svg_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
 fn process_batch_item(
     entry: &BatchEntry,
-    output_dir: &Path,
+    destination: &BatchDestination,
     options: &CompressionOptions,
     include_metrics: bool,
 ) -> BatchItemReport {
     let optimizer = Optimizer::new();
     let input_path = &entry.input_path;
     let input = input_path.display().to_string();
+
+    if is_svg_path(input_path) {
+        let target_path = match destination {
+            BatchDestination::Directory(output_dir) => {
+                let mut path = output_dir.join(&entry.output_stem).into_os_string();
+                path.push(".svg");
+                PathBuf::from(path)
+            }
+            BatchDestination::InPlace => input_path.clone(),
+        };
+        let final_output = target_path.display().to_string();
+        return match crate::safety::write_output_atomically(&target_path, |staged_output| {
+            optimizer
+                .optimize_svg(
+                    input.clone(),
+                    staged_output.display().to_string(),
+                    None,
+                    options.prefer_smaller_output,
+                )
+                .map_err(anyhow::Error::from)
+        }) {
+            Ok(result) => BatchItemReport::Success {
+                input,
+                output: final_output,
+                format: "SVG".to_string(),
+                original_size: result.original_size,
+                optimized_size: result.optimized_size,
+                savings_bytes: result.savings_bytes,
+                savings_percent: result.savings_percent,
+                skipped_because_larger: result.skipped_because_larger,
+                ssim: None,
+                psnr: None,
+            },
+            Err(error) => BatchItemReport::Failure {
+                input,
+                error: error.to_string(),
+            },
+        };
+    }
 
     let metadata = match optimizer.analyze(input.clone()) {
         Ok(metadata) => metadata,
@@ -116,7 +181,12 @@ fn process_batch_item(
 
     let target_format =
         resolved_batch_output_format(metadata.detected_format, metadata.has_alpha, options.format);
-    let target_path = batch_target_path(output_dir, &entry.output_stem, target_format);
+    let target_path = match destination {
+        BatchDestination::Directory(output_dir) => {
+            batch_target_path(output_dir, &entry.output_stem, target_format)
+        }
+        BatchDestination::InPlace => input_path.clone(),
+    };
 
     let final_output = target_path.display().to_string();
     match crate::safety::write_output_atomically(&target_path, |staged_output| {
@@ -418,7 +488,7 @@ fn is_supported_input(path: &Path) -> bool {
         .map(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "png" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp" | "avif"
+                "png" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp" | "avif" | "svg"
             )
         })
         .unwrap_or(false)

@@ -15,13 +15,13 @@ use lumis_image::Optimizer;
 use crate::args::{resolve_single_output_path, Cli, Command};
 use crate::batch::{
     build_batch_report, build_dry_run_report, collect_batch_entries, run_batch,
-    validate_batch_directory_boundaries, BatchItemReport, BatchReport,
+    validate_batch_directory_boundaries, BatchDestination, BatchItemReport, BatchReport,
 };
 use crate::dedupe::scan_duplicates;
 use crate::output::{
     format_byte_count, format_label, print_metrics, print_metrics_with_indent, AnalyzeJsonOutput,
-    CompressJsonOutput, FingerprintJsonOutput, InfoJsonOutput, InspectJsonOutput,
-    PaletteJsonOutput, PaletteSwatchJson, SvgJsonOutput,
+    CompareJsonOutput, CompressJsonOutput, FingerprintJsonOutput, InfoJsonOutput,
+    InspectJsonOutput, PaletteJsonOutput, PaletteSwatchJson, SvgJsonOutput,
 };
 use crate::similar::find_similar_images;
 
@@ -260,6 +260,7 @@ fn main() -> Result<()> {
             pattern,
             input_dir,
             output_dir,
+            in_place,
             compression,
             workers,
             dry_run,
@@ -268,29 +269,47 @@ fn main() -> Result<()> {
             if workers == Some(0) {
                 bail!("--workers must be greater than zero");
             }
-            if !dry_run && !output_dir.exists() {
-                std::fs::create_dir_all(&output_dir).with_context(|| {
-                    format!("failed to create output directory {}", output_dir.display())
-                })?;
+            if in_place && compression.format.is_some() {
+                bail!("--in-place cannot be combined with --format; pass --output-dir to convert formats");
             }
-
-            if let Some(input_dir) = input_dir.as_deref() {
-                if output_dir.exists() {
-                    validate_batch_directory_boundaries(input_dir, &output_dir)?;
+            let destination = match (output_dir, in_place) {
+                (Some(dir), false) => {
+                    if !dry_run && !dir.exists() {
+                        std::fs::create_dir_all(&dir).with_context(|| {
+                            format!("failed to create output directory {}", dir.display())
+                        })?;
+                    }
+                    if let Some(input_dir) = input_dir.as_deref() {
+                        if dir.exists() {
+                            validate_batch_directory_boundaries(input_dir, &dir)?;
+                        }
+                    }
+                    BatchDestination::Directory(dir)
                 }
-            }
+                (None, true) => BatchDestination::InPlace,
+                _ => bail!("batch requires either -o/--output-dir <DIR> or --in-place"),
+            };
 
             let entries = collect_batch_entries(&inputs, pattern.as_deref(), input_dir.as_deref())?;
             if dry_run {
-                let report = build_dry_run_report(&entries, &output_dir);
+                let report = build_dry_run_report(&entries, &destination);
                 if json {
                     println!("{}", serde_json::to_string_pretty(&report)?);
                 } else if entries.is_empty() {
                     println!("No supported files matched.");
+                } else if report.in_place {
+                    println!(
+                        "Dry run: {} file(s) would be updated in place:",
+                        report.total_items
+                    );
+                    for item in &report.items {
+                        println!("  {} (in-place)", item.input);
+                    }
                 } else {
                     println!(
                         "Dry run: {} file(s) would be written under {}:",
-                        report.total_items, report.output_dir
+                        report.total_items,
+                        report.output_dir.as_deref().unwrap_or(".")
                     );
                     for item in &report.items {
                         println!("  {} -> {}", item.input, item.output_stem);
@@ -326,7 +345,7 @@ fn main() -> Result<()> {
 
             let options = compression.to_options();
             let include_metrics = compression.metrics;
-            let reports = run_batch(&entries, &output_dir, options, workers, include_metrics)?;
+            let reports = run_batch(&entries, &destination, options, workers, include_metrics)?;
             let report = build_batch_report(reports);
 
             if json {
@@ -360,6 +379,64 @@ fn main() -> Result<()> {
 
             if report.failures > 0 {
                 bail!("batch processing failed for {} item(s)", report.failures);
+            }
+        }
+        Command::Compare { left, right, json } => {
+            safety::validate_input_file_safety(&left)?;
+            safety::validate_input_file_safety(&right)?;
+            let left_fp = optimizer
+                .fingerprint(left.display().to_string())
+                .with_context(|| format!("failed to inspect {}", left.display()))?;
+            let right_fp = optimizer
+                .fingerprint(right.display().to_string())
+                .with_context(|| format!("failed to inspect {}", right.display()))?;
+            let exact_match = left_fp.sha256 == right_fp.sha256;
+            let similarity = optimizer.compare_similarity(left_fp.clone(), right_fp.clone());
+            let size_delta_bytes = right_fp.file_size as i64 - left_fp.file_size as i64;
+            let left_dims = left_fp.width.zip(left_fp.height).map(|(w, h)| [w, h]);
+            let right_dims = right_fp.width.zip(right_fp.height).map(|(w, h)| [w, h]);
+
+            if json {
+                let payload = CompareJsonOutput {
+                    left: left_fp.input_path,
+                    right: right_fp.input_path,
+                    exact_match,
+                    score: similarity.score,
+                    dhash_distance: similarity.dhash_distance,
+                    color_distance: similarity.color_distance,
+                    aspect_similarity: similarity.aspect_similarity,
+                    left_size: left_fp.file_size,
+                    right_size: right_fp.file_size,
+                    size_delta_bytes,
+                    left_dimensions: left_dims,
+                    right_dimensions: right_dims,
+                };
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!(
+                    "Left:  {} ({} bytes)",
+                    left_fp.input_path, left_fp.file_size
+                );
+                println!(
+                    "Right: {} ({} bytes)",
+                    right_fp.input_path, right_fp.file_size
+                );
+                println!("Exact Match: {}", if exact_match { "yes" } else { "no" });
+                println!("Similarity: {:.1}%", similarity.score * 100.0);
+                if let Some(dist) = similarity.dhash_distance {
+                    println!("dHash Distance: {dist}");
+                }
+                if let Some(color_dist) = similarity.color_distance {
+                    println!("Color Distance: {color_dist:.3}");
+                }
+                if let Some(aspect) = similarity.aspect_similarity {
+                    println!("Aspect Similarity: {:.1}%", aspect * 100.0);
+                }
+                println!(
+                    "Size Delta: {} bytes ({})",
+                    size_delta_bytes,
+                    format_byte_count(size_delta_bytes)
+                );
             }
         }
         Command::Svg {

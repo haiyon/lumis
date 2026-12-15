@@ -18,6 +18,7 @@ Cross-platform Rust media processing engine (`lumis_image`) and command-line too
 cargo run -p lumis -- info
 cargo run -p lumis -- inspect photo.png --palette 5
 cargo run -p lumis -- compress photo.png --format webp --quality 82
+cargo run -p lumis -- compare photo.png photo.webp --json
 cargo run -p lumis -- batch ./assets/*.png --output-dir ./out --format avif --dry-run
 cargo run -p lumis -- svg icon.svg --in-place --precision 2
 cargo run -p lumis -- dedupe ./library --threshold 5 --json

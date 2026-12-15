@@ -138,20 +138,28 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
-    /// Batch compress images from positional paths, a glob pattern, or an input directory.
+    /// Batch compress images and SVGs from positional paths, a glob pattern, or an input directory.
     Batch {
         /// Direct file paths to compress (alternative to --pattern or --input-dir).
         #[arg(value_name = "INPUTS", conflicts_with_all = ["pattern", "input_dir"])]
         inputs: Vec<PathBuf>,
-        /// Glob pattern for input files (for example: "photos/**/*.{png,jpg,avif,gif}").
+        /// Glob pattern for input files (for example: "photos/**/*.{png,jpg,avif,gif,svg}").
         #[arg(long, conflicts_with = "input_dir")]
         pattern: Option<String>,
-        /// Input directory to scan recursively for supported images.
+        /// Input directory to scan recursively for supported images and SVGs.
         #[arg(long, value_name = "DIR", conflicts_with = "pattern")]
         input_dir: Option<PathBuf>,
-        /// Destination directory for compressed files.
-        #[arg(short, long, value_name = "DIR")]
-        output_dir: PathBuf,
+        /// Destination directory for compressed files (required unless --in-place is set).
+        #[arg(short, long, value_name = "DIR", conflicts_with = "in_place")]
+        output_dir: Option<PathBuf>,
+        /// Replace each matched file atomically in place (cannot be combined with --format).
+        #[arg(
+            short = 'i',
+            long,
+            default_value_t = false,
+            conflicts_with = "output_dir"
+        )]
+        in_place: bool,
         #[command(flatten)]
         compression: CompressionArgs,
         /// Number of parallel workers (bounded automatically by available CPUs).
@@ -161,6 +169,16 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = false)]
         dry_run: bool,
         /// Emit batch report as JSON.
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Compare two images directly using SHA-256, perceptual dHash, dominant color, and aspect ratio.
+    Compare {
+        #[arg(value_name = "LEFT")]
+        left: PathBuf,
+        #[arg(value_name = "RIGHT")]
+        right: PathBuf,
+        /// Emit comparison result as JSON.
         #[arg(long, default_value_t = false)]
         json: bool,
     },

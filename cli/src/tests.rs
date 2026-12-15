@@ -97,11 +97,12 @@ fn collect_batch_entries_from_directory_recurses_supported_files() {
     std::fs::create_dir_all(&nested_dir).unwrap();
     std::fs::write(temp_dir.path().join("one.png"), b"png").unwrap();
     std::fs::write(nested_dir.join("two.avif"), b"avif").unwrap();
+    std::fs::write(nested_dir.join("three.svg"), b"<svg/>").unwrap();
     std::fs::write(nested_dir.join("ignored.txt"), b"txt").unwrap();
 
     let entries = collect_batch_entries_from_directory(temp_dir.path()).unwrap();
 
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
     assert!(entries
         .iter()
         .any(|entry| entry.input_path.ends_with("one.png")));
@@ -110,10 +111,16 @@ fn collect_batch_entries_from_directory_recurses_supported_files() {
         .any(|entry| entry.input_path.ends_with("two.avif")));
     assert!(entries
         .iter()
+        .any(|entry| entry.input_path.ends_with("three.svg")));
+    assert!(entries
+        .iter()
         .any(|entry| entry.output_stem == Path::new("one")));
     assert!(entries
         .iter()
         .any(|entry| entry.output_stem == Path::new("nested/two")));
+    assert!(entries
+        .iter()
+        .any(|entry| entry.output_stem == Path::new("nested/three")));
 }
 
 #[test]
@@ -348,6 +355,34 @@ fn cli_parses_all_universal_subcommands() {
             json: true,
             ..
         }
+    ));
+
+    assert!(matches!(
+        Cli::try_parse_from([
+            "lumis",
+            "batch",
+            "--input-dir",
+            "assets",
+            "--in-place",
+            "--dry-run",
+            "--json",
+        ])
+        .unwrap()
+        .command,
+        Command::Batch {
+            in_place: true,
+            output_dir: None,
+            dry_run: true,
+            json: true,
+            ..
+        }
+    ));
+
+    assert!(matches!(
+        Cli::try_parse_from(["lumis", "compare", "a.png", "b.webp", "--json"])
+            .unwrap()
+            .command,
+        Command::Compare { json: true, .. }
     ));
 
     assert!(matches!(

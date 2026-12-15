@@ -19,9 +19,9 @@ IPHONEOS_DEPLOYMENT_TARGET=16.0
 MIN_IOS_FLAG="-miphoneos-version-min=${IPHONEOS_DEPLOYMENT_TARGET}"
 MIN_IOS_SIM_FLAG="-mios-simulator-version-min=${IPHONEOS_DEPLOYMENT_TARGET}"
 DAV1D_REPO="https://code.videolan.org/videolan/dav1d.git"
-DAV1D_VERSION="1.5.0"
-# Annotated tag 1.5.0 resolves to this immutable release commit.
-DAV1D_COMMIT="32cf02af50f32af108a3b281c452788dccdac648"
+DAV1D_VERSION="1.5.5"
+# Annotated tag 1.5.5 resolves to this immutable release commit.
+DAV1D_COMMIT="6c7bee685677fd997a431302be4fea8ea4017606"
 DAV1D_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/lumis/dav1d.git"
 DAV1D_CACHE_BRANCH="lumis-pinned-${DAV1D_VERSION}"
 

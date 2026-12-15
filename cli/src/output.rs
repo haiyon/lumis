@@ -107,6 +107,27 @@ pub(crate) struct PaletteJsonOutput {
     pub(crate) swatches: Vec<PaletteSwatchJson>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct CompareJsonOutput {
+    pub(crate) left: String,
+    pub(crate) right: String,
+    pub(crate) exact_match: bool,
+    pub(crate) score: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) dhash_distance: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) color_distance: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) aspect_similarity: Option<f64>,
+    pub(crate) left_size: u64,
+    pub(crate) right_size: u64,
+    pub(crate) size_delta_bytes: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) left_dimensions: Option<[u32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) right_dimensions: Option<[u32; 2]>,
+}
+
 pub(crate) fn format_label(format: ImageFormat) -> &'static str {
     match format {
         ImageFormat::Png => "PNG",
