@@ -73,10 +73,16 @@ Path(sys.argv[2]).write_text("\n".join([
 ]))
 PY
 
-clang -Werror -I "$(dirname "$HEADER_FILE")" \
-  "$TEMP_DIR/uniffi_contract_check.c" "$LIBRARY_FILE" "$DAV1D_LIBRARY_FILE" \
-  -Wl,-rpath,"$(dirname "$LIBRARY_FILE")" \
-  -o "$TEMP_DIR/uniffi_contract_check"
+MACOS_SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+env -u IPHONEOS_DEPLOYMENT_TARGET \
+  MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}" \
+  clang -Werror \
+    -isysroot "$MACOS_SDK_PATH" \
+    -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-12.0}" \
+    -I "$(dirname "$HEADER_FILE")" \
+    "$TEMP_DIR/uniffi_contract_check.c" "$LIBRARY_FILE" "$DAV1D_LIBRARY_FILE" \
+    -Wl,-rpath,"$(dirname "$LIBRARY_FILE")" \
+    -o "$TEMP_DIR/uniffi_contract_check"
 
 if ! "$TEMP_DIR/uniffi_contract_check"; then
   echo "error: generated UniFFI contract/checksums do not match Rust artifact" >&2

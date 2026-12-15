@@ -15,7 +15,7 @@ RUST_TARGETS=(
 INCLUDE_IOS=0
 SANITIZE_ONLY=0
 DAV1D_INSTALL_ROOT=""
-export IPHONEOS_DEPLOYMENT_TARGET=16.0
+IPHONEOS_DEPLOYMENT_TARGET="16.0"
 MIN_IOS_FLAG="-miphoneos-version-min=${IPHONEOS_DEPLOYMENT_TARGET}"
 MIN_IOS_SIM_FLAG="-mios-simulator-version-min=${IPHONEOS_DEPLOYMENT_TARGET}"
 DAV1D_REPO="https://code.videolan.org/videolan/dav1d.git"
@@ -258,14 +258,29 @@ run_with_target_env() {
   local min_flag
   local sdk_path
   local dav1d_pkgconfig_dir
+  local deployment_env=()
   clang_target="$(clang_target_for_rust_target "$rust_target")"
   min_flag="$(min_version_flag_for_rust_target "$rust_target")"
   sdk_path="$(sdk_path_for_rust_target "$rust_target")"
   dav1d_pkgconfig_dir="$(dav1d_pkgconfig_dir_for_target "$rust_target")"
 
+  case "$rust_target" in
+    aarch64-apple-ios|aarch64-apple-ios-sim)
+      deployment_env=(
+        "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET}"
+        "IPHONEOS_DEPLOYMENT_TARGET=${IPHONEOS_DEPLOYMENT_TARGET}"
+      )
+      ;;
+    *)
+      deployment_env=(
+        "-u" "IPHONEOS_DEPLOYMENT_TARGET"
+        "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET}"
+      )
+      ;;
+  esac
+
   env \
-    MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}" \
-    IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET}" \
+    "${deployment_env[@]}" \
     CC="clang -target ${clang_target} -isysroot ${sdk_path}" \
     CXX="clang++ -target ${clang_target} -isysroot ${sdk_path}" \
     CPPFLAGS="${min_flag}" \
