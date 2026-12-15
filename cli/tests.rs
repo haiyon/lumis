@@ -368,26 +368,24 @@ fn ext_init_and_validate_round_trip() {
 }
 
 #[test]
-fn ext_validate_passes_on_repository_extensions() {
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for dir in [
-        repo_root.join("extensions"),
-        repo_root.join("gloso/Integrations/Sources/GlosoIntegrations/BuiltInPlugins"),
+fn ext_validate_supports_nested_multi_capability_extensions() {
+    let temp_dir = TempDir::new().unwrap();
+    for (name, capability) in [
+        ("Alpha Translator", "translation"),
+        ("Beta OCR", "ocr"),
+        ("Gamma Uploader", "upload"),
+        ("Delta Text Action", "textAction"),
     ] {
-        let report = validate_extensions(&dir).unwrap();
-        assert!(
-            report.checked >= 4,
-            "expected manifests in {}",
-            dir.display()
-        );
-        assert_eq!(
-            report.failed,
-            0,
-            "unexpected failures in {}: {:?}",
-            dir.display(),
-            report.items
-        );
+        let dir = temp_dir
+            .path()
+            .join(name.to_ascii_lowercase().replace(' ', "-"));
+        init_extension(name, Some(&dir), capability, None).unwrap();
     }
+
+    let report = validate_extensions(temp_dir.path()).unwrap();
+    assert_eq!(report.checked, 4);
+    assert_eq!(report.passed, 4);
+    assert_eq!(report.failed, 0, "unexpected failures: {:?}", report.items);
 }
 
 #[test]

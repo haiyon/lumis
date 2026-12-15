@@ -2,6 +2,11 @@
 resolver = "2"
 members = [
   "cli",
-  "image"
+  "image",
 ]
 exclude = []
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Shen <ihaiyon@gmail.com>"]

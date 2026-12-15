@@ -1,4 +1,9 @@
 /target
+/dist
+/build
+/.build
 .idea
 .vscode
 .DS_Store
+*.tar.gz
+*.sha256

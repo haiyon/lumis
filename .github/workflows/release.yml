@@ -1,0 +1,51 @@
+name: Release CLI
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain & Apple targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Install build dependencies
+        run: brew install nasm pkg-config dav1d
+
+      - name: Package macOS CLI archives
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          chmod +x scripts/release_cli.sh
+          ./scripts/release_cli.sh --arch all --tag "${RELEASE_TAG}" --out-dir dist/cli
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" --clobber dist/cli/*
+          else
+            gh release create "${RELEASE_TAG}" \
+              --title "lumis ${RELEASE_TAG}" \
+              --generate-notes \
+              dist/cli/*
+          fi

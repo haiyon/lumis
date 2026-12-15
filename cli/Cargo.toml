@@ -1,10 +1,9 @@
 [package]
 name = "lumis"
-version = "0.1.0"
-edition = "2021"
-authors = ["Shen <ihaiyon@gmail.com>"]
-repository = "https://github.com/haiyon/gloso"
-documentation = ""
+description = "Command-line media optimization, fingerprinting, deduplication, and extension validation tool"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
 default-run = "lumis"
 
 [[bin]]

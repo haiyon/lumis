@@ -1,23 +1,18 @@
-# Lumis Rust Workspace
+# Lumis
 
-This workspace contains the reusable media optimization engine and the command-line tooling that exercise the same implementation.
+Standalone Rust media optimization engine (`lumis_image`) and command-line tool (`lumis`), with UniFFI bindings and Apple XCFramework packaging.
 
-## Crates
+## Workspace Layout
 
-- `image/`: still-image, GIF, SVG, and asset-fingerprinting engine published as `lumis_image`
-- `cli/`: command-line frontend published as `lumis`
+- `image/` (`lumis_image`): Still-image (JPEG, PNG, WebP, AVIF), GIF, and SVG optimization, perceptual fingerprinting, and UniFFI bindings export.
+- `cli/` (`lumis`): Scriptable CLI for image analysis, batch compression, SVG minification, perceptual fingerprinting, asset deduplication, and extension validation.
+- `scripts/`:
+  - `install_cli.sh`: Build and install `lumis` into local user binary directories.
+  - `release_cli.sh`: Build, package, verify, and optionally publish macOS CLI archives (`arm64`, `x86_64`, `universal`) with SHA-256 checksums.
+  - `build_xcframework.sh`: Build `LumisImageFFI.xcframework` and `Dav1dFFI.xcframework` and publish validated Swift UniFFI bindings to a consumer Swift package (default: `../gloso/gloso/Lumis`, or `--package-dir <path>`).
+  - `validate_uniffi_bindings.sh`: Verify generated UniFFI Swift contract version, checksums, and cancellation handling against the compiled Rust library.
 
-## Validation
-
-Run from the Rust workspace root:
-
-```bash
-cargo check --workspace --all-targets
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --locked
-```
-
-## Common Commands
+## CLI Usage
 
 ```bash
 cargo run -p lumis -- analyze path/to/image.png
@@ -25,10 +20,45 @@ cargo run -p lumis -- compress path/to/image.png --output out.webp --format webp
 cargo run -p lumis -- svg icon.svg --output icon.min.svg --precision 2
 cargo run -p lumis -- fingerprint path/to/asset.png --json
 cargo run -p lumis -- dedupe path/to/library --threshold 5
-cargo run -p lumis -- ext validate ../extensions
+cargo run -p lumis -- ext validate path/to/extensions
 ```
 
-## Responsibilities
+## Local Installation
 
-- `lumis_image` owns image/GIF/SVG optimization, fingerprinting, and the UniFFI-exported API.
-- `lumis` provides a scriptable surface for local verification, asset deduplication, extension validation, and CI smoke tests.
+```bash
+./scripts/install_cli.sh
+```
+
+Pass `--local-only` to install strictly to `~/.local/bin/lumis`, or `--debug` to install a debug build.
+
+## Apple XCFramework & UniFFI Bindings
+
+Build universal macOS `LumisImageFFI.xcframework` + `Dav1dFFI.xcframework` and update Swift bindings:
+
+```bash
+./scripts/build_xcframework.sh --package-dir ../gloso/gloso/Lumis
+```
+
+Pass `--include-ios` to include `aarch64-apple-ios` and `aarch64-apple-ios-sim` slices.
+
+## Release Packaging
+
+Package macOS CLI release archives locally:
+
+```bash
+./scripts/release_cli.sh --arch all
+```
+
+Publish a tagged GitHub Release to `haiyon/lumis`:
+
+```bash
+./scripts/release_cli.sh --arch all --upload
+```
+
+## Validation
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked
+```

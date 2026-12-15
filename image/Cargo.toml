@@ -1,7 +1,9 @@
 [package]
 name = "lumis_image"
-version = "0.1.0"
-edition = "2021"
+description = "Local media optimization, SVG minification, perceptual fingerprinting, and UniFFI bindings engine"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
 
 [lib]
 crate-type = ["cdylib", "staticlib", "lib"]
