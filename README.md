@@ -40,12 +40,12 @@ Installs to `${PREFIX:-$HOME/.local}/bin/lumis`. Pass `--prefix <dir>` to custom
 ./scripts/release_cli.sh --out-dir dist/cli
 ```
 
-On macOS, `--arch all` packages `darwin-arm64`, `darwin-x86_64`, and `darwin-universal` archives. On Linux, `--arch host` packages the host architecture (`linux-x86_64` or `linux-arm64`). Pass `--upload-r2` to publish archives, checksums, and `latest.json` to Cloudflare R2 (`https://dl.gloso.app/lumis/`), and `--upload` to publish to GitHub Releases as the fallback mirror.
+On macOS, `--arch all` packages `darwin-arm64`, `darwin-x86_64`, and `darwin-universal` archives. On Linux, `--arch host` packages the host architecture (`linux-x86_64` or `linux-arm64`). Pass `--upload-r2` to publish archives, checksums, and `latest.json` to Cloudflare R2, and `--upload` to publish to GitHub Releases as the fallback mirror.
 
 Multi-platform releases (macOS, Linux, and Windows) are built and published via `.github/workflows/release.yml`, which uploads versioned artifacts and `latest.json` to Cloudflare R2 (primary) and mirrors releases to GitHub Releases (fallback). Configure the following GitHub repository Secrets / Variables to enable R2 publishing:
 
 - Secrets: `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`
-- Variables (or Secrets): `R2_BUCKET` (required), `R2_CLI_PREFIX` (optional, default `lumis`), `LUMIS_DOWNLOAD_BASE_URL` (optional, default `https://dl.gloso.app/lumis/`)
+- Variables (or Secrets): `R2_BUCKET` (required), `R2_CLI_PREFIX` (optional, default `lumis`), `LUMIS_DOWNLOAD_BASE_URL` (optional public base URL for `latest.json` and release notes)
 
 ## Apple XCFramework Packaging
 

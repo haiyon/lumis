@@ -13,11 +13,11 @@ TARGET_TRIPLE=""
 VERSION_OVERRIDE=""
 RELEASE_TAG=""
 RELEASE_REPO="${LUMIS_RELEASE_REPO:-haiyon/lumis}"
-DOWNLOAD_BASE_URL="${LUMIS_DOWNLOAD_BASE_URL:-https://dl.gloso.app/lumis/}"
-R2_BUCKET="${LUMIS_R2_BUCKET:-${GLOSO_R2_BUCKET:-}}"
-R2_PREFIX="${LUMIS_R2_PREFIX:-${GLOSO_R2_CLI_PREFIX:-lumis}}"
-R2_ENDPOINT="${LUMIS_R2_ENDPOINT:-${GLOSO_R2_ENDPOINT:-}}"
-R2_ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:-${GLOSO_R2_ACCOUNT_ID:-}}"
+DOWNLOAD_BASE_URL="${LUMIS_DOWNLOAD_BASE_URL:-}"
+R2_BUCKET="${LUMIS_R2_BUCKET:-${R2_BUCKET:-}}"
+R2_PREFIX="${LUMIS_R2_PREFIX:-${R2_CLI_PREFIX:-lumis}}"
+R2_ENDPOINT="${LUMIS_R2_ENDPOINT:-}"
+R2_ACCOUNT_ID="${R2_ACCOUNT_ID:-${CLOUDFLARE_ACCOUNT_ID:-}}"
 SIGN_IDENTITY="${DEVELOPER_ID_APPLICATION:-}"
 SKIP_TESTS=0
 UPLOAD_R2=0
@@ -31,8 +31,8 @@ Usage: scripts/release_cli.sh [options]
 Options:
   --version <semver>       Override CLI version (default: read from Cargo.toml)
   --tag <tag>              Release tag (default: v<version>)
-  --base-url <url>         Primary download base URL for latest.json (default: https://dl.gloso.app/lumis/)
-  --r2-bucket <name>       Cloudflare R2 bucket name (default: $LUMIS_R2_BUCKET or $GLOSO_R2_BUCKET)
+  --base-url <url>         Optional public download base URL for latest.json (default: $LUMIS_DOWNLOAD_BASE_URL)
+  --r2-bucket <name>       Cloudflare R2 bucket name (default: $LUMIS_R2_BUCKET or $R2_BUCKET)
   --r2-prefix <prefix>     Cloudflare R2 key prefix (default: lumis)
   --repo <owner/repo>      GitHub fallback release repository (default: $LUMIS_RELEASE_REPO or haiyon/lumis)
   --arch <mode>            macOS: arm64 | x86_64 | universal | all (default: all)
@@ -318,7 +318,7 @@ for path in files:
         digest = hashlib.sha256(fh.read()).hexdigest()
     assets.append({
         "name": name,
-        "browser_download_url": f"{base_url}/{name}",
+        "browser_download_url": f"{base_url}/{name}" if base_url else name,
         "size": os.path.getsize(path),
         "sha256": digest,
     })
@@ -347,7 +347,7 @@ upload_r2_object() {
   local cache_control="$4"
 
   if [[ -z "${R2_BUCKET}" ]]; then
-    echo "Error: Cloudflare R2 bucket not configured. Pass --r2-bucket or set LUMIS_R2_BUCKET / GLOSO_R2_BUCKET." >&2
+    echo "Error: Cloudflare R2 bucket not configured. Pass --r2-bucket or set LUMIS_R2_BUCKET / R2_BUCKET." >&2
     exit 1
   fi
 
@@ -358,8 +358,8 @@ upload_r2_object() {
       --file "${src_file}" \
       --content-type "${content_type}" \
       --cache-control "${cache_control}"
-  elif command -v rclone >/dev/null 2>&1 && [[ -n "${LUMIS_R2_RCLONE_REMOTE:-${GLOSO_R2_RCLONE_REMOTE:-}}" ]]; then
-    local rclone_remote="${LUMIS_R2_RCLONE_REMOTE:-${GLOSO_R2_RCLONE_REMOTE}}"
+  elif command -v rclone >/dev/null 2>&1 && [[ -n "${LUMIS_R2_RCLONE_REMOTE:-}" ]]; then
+    local rclone_remote="${LUMIS_R2_RCLONE_REMOTE}"
     run_cmd rclone copyto "${src_file}" "${rclone_remote}:${object_ref}" \
       --header-upload "Cache-Control: ${cache_control}" \
       --header-upload "Content-Type: ${content_type}"
@@ -411,9 +411,13 @@ if [[ "${UPLOAD_RELEASE}" -eq 1 ]]; then
   if gh release view "${RELEASE_TAG}" --repo "${RELEASE_REPO}" >/dev/null 2>&1; then
     run_cmd gh release upload "${RELEASE_TAG}" --repo "${RELEASE_REPO}" --clobber "${PACKAGED_FILES[@]}"
   else
+    RELEASE_NOTES="CLI release ${CLI_VERSION}."
+    if [[ -n "${DOWNLOAD_BASE_URL}" ]]; then
+      RELEASE_NOTES="CLI release ${CLI_VERSION} (primary mirror: ${DOWNLOAD_BASE_URL}/)."
+    fi
     run_cmd gh release create "${RELEASE_TAG}" --repo "${RELEASE_REPO}" \
       --title "${CLI_VERSION}" \
-      --notes "CLI release ${CLI_VERSION} (primary mirror: ${DOWNLOAD_BASE_URL}/)." \
+      --notes "${RELEASE_NOTES}" \
       "${PACKAGED_FILES[@]}"
   fi
 fi

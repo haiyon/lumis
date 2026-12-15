@@ -290,7 +290,7 @@ jobs:
       - name: Generate unified checksums, R2 manifest, and release notes
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-          LUMIS_DOWNLOAD_BASE_URL: ${{ vars.LUMIS_DOWNLOAD_BASE_URL || 'https://dl.gloso.app/lumis/' }}
+          LUMIS_DOWNLOAD_BASE_URL: ${{ vars.LUMIS_DOWNLOAD_BASE_URL || secrets.LUMIS_DOWNLOAD_BASE_URL }}
         run: |
           set -euo pipefail
           VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
@@ -328,6 +328,13 @@ jobs:
           if not file_names:
               raise SystemExit("error: no release artifacts found in dist/staging")
 
+          commits = os.environ.get("LUMIS_COMMITS", "").strip()
+          prev_tag = os.environ.get("LUMIS_PREV_TAG", "").strip()
+          repo = os.environ.get("LUMIS_REPO", "").strip()
+          server_url = os.environ.get("LUMIS_SERVER_URL", "").rstrip("/")
+          is_prerelease = "-" in tag_name
+          gh_download_base = f"{server_url}/{repo}/releases/download/{tag_name}" if (server_url and repo) else ""
+
           assets = []
           for name in file_names:
               path = os.path.join(staging_dir, name)
@@ -335,7 +342,7 @@ jobs:
                   digest = hashlib.sha256(fh.read()).hexdigest()
               assets.append({
                   "name": name,
-                  "browser_download_url": f"{base_url}/{name}",
+                  "browser_download_url": f"{base_url}/{name}" if base_url else name,
                   "size": os.path.getsize(path),
                   "sha256": digest,
               })
@@ -379,18 +386,15 @@ jobs:
                   return ("Swift Bindings", "UniFFI Swift Package")
               return None
 
+          link_base = base_url or gh_download_base
+          download_col = "Direct (R2)" if base_url else "Download"
           rows = []
           for name in file_names:
               meta = label_for(name)
               if meta:
                   kind, platform = meta
-                  rows.append(f"| {kind} | {platform} | [`{name}`]({base_url}/{name}) |")
-
-          commits = os.environ.get("LUMIS_COMMITS", "").strip()
-          prev_tag = os.environ.get("LUMIS_PREV_TAG", "").strip()
-          repo = os.environ.get("LUMIS_REPO", "").strip()
-          server_url = os.environ.get("LUMIS_SERVER_URL", "").rstrip("/")
-          is_prerelease = "-" in tag_name
+                  link = f"[`{name}`]({link_base}/{name})" if link_base else f"`{name}`"
+                  rows.append(f"| {kind} | {platform} | {link} |")
 
           lines = []
           if commits:
@@ -402,19 +406,22 @@ jobs:
           if rows:
               lines.append("### Downloads")
               lines.append("")
-              lines.append("| Package | Platform | Direct (R2) |")
+              lines.append(f"| Package | Platform | {download_col} |")
               lines.append("| --- | --- | --- |")
               lines.extend(rows)
               lines.append("")
 
           checksum_name = f"lumis-{version}-checksums.txt"
-          meta_links = [f"[SHA-256 Checksums]({base_url}/{checksum_name})"]
-          if not is_prerelease:
+          meta_links = []
+          if link_base:
+              meta_links.append(f"[SHA-256 Checksums]({link_base}/{checksum_name})")
+          if base_url and not is_prerelease:
               meta_links.append(f"[Release Manifest (`latest.json`)]({base_url}/latest.json)")
           if prev_tag and repo and server_url:
               meta_links.append(f"[Full Changelog]({server_url}/{repo}/compare/{prev_tag}...{tag_name})")
-          lines.append(" · ".join(meta_links))
-          lines.append("")
+          if meta_links:
+              lines.append(" · ".join(meta_links))
+              lines.append("")
 
           with open(notes_path, "w", encoding="utf-8") as fh:
               fh.write("\n".join(lines))
@@ -428,7 +435,7 @@ jobs:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_BUCKET: ${{ vars.R2_BUCKET || secrets.R2_BUCKET }}
           R2_PREFIX: ${{ vars.R2_CLI_PREFIX || 'lumis' }}
-          LUMIS_DOWNLOAD_BASE_URL: ${{ vars.LUMIS_DOWNLOAD_BASE_URL || 'https://dl.gloso.app/lumis/' }}
+          LUMIS_DOWNLOAD_BASE_URL: ${{ vars.LUMIS_DOWNLOAD_BASE_URL || secrets.LUMIS_DOWNLOAD_BASE_URL }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
@@ -468,7 +475,7 @@ jobs:
               --endpoint-url "${ENDPOINT}" \
               --content-type "application/json; charset=utf-8" \
               --cache-control "public, max-age=300"
-            echo "Updated ${BASE_URL}/latest.json for ${RELEASE_TAG}"
+            echo "Updated ${manifest_key} for ${RELEASE_TAG}"
           else
             echo "Skipping latest.json update for prerelease tag ${RELEASE_TAG}"
           fi
@@ -476,7 +483,9 @@ jobs:
           {
             echo "### Cloudflare R2 Release (${RELEASE_TAG})"
             echo "- Bucket: \`${R2_BUCKET}/${PREFIX}\`"
-            echo "- Primary Base URL: ${BASE_URL}/"
+            if [[ -n "${BASE_URL}" ]]; then
+              echo "- Primary Base URL: ${BASE_URL}/"
+            fi
             if [[ "${RELEASE_TAG}" != *-* ]]; then
               echo "- Manifest: updated \`latest.json\`"
             else
