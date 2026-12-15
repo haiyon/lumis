@@ -279,13 +279,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v4
         with:
           path: dist/staging
           merge-multiple: true
 
-      - name: Generate unified checksums and R2 manifest
+      - name: Generate unified checksums, R2 manifest, and release notes
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           LUMIS_DOWNLOAD_BASE_URL: ${{ vars.LUMIS_DOWNLOAD_BASE_URL || 'https://dl.gloso.app/lumis/' }}
@@ -297,21 +299,38 @@ jobs:
             shopt -s nullglob
             sha256sum *.tar.gz *.zip > "lumis-${VERSION}-checksums.txt"
           )
-          python3 - "dist/latest.json" "${RELEASE_TAG}" "${VERSION}" "${LUMIS_DOWNLOAD_BASE_URL}" dist/staging <<'PY'
+
+          PREV_TAG="$(git tag --sort=-v:refname | grep -Fxv "${RELEASE_TAG}" | head -n 1 || true)"
+          if [[ -n "${PREV_TAG}" ]]; then
+            COMMITS="$(git log --no-merges --pretty=format:'- %s (%h)' "${PREV_TAG}..HEAD" || true)"
+          else
+            COMMITS="$(git log --no-merges -n 20 --pretty=format:'- %s (%h)' HEAD || true)"
+          fi
+
+          export LUMIS_COMMITS="${COMMITS}"
+          export LUMIS_PREV_TAG="${PREV_TAG}"
+          export LUMIS_REPO="${GITHUB_REPOSITORY}"
+          export LUMIS_SERVER_URL="${GITHUB_SERVER_URL}"
+          python3 - "dist/latest.json" "dist/release-notes.md" "${RELEASE_TAG}" "${VERSION}" "${LUMIS_DOWNLOAD_BASE_URL}" dist/staging <<'PY'
           import datetime
           import hashlib
           import json
           import os
           import sys
 
-          manifest_path, tag_name, version, base_url, staging_dir = sys.argv[1:6]
+          manifest_path, notes_path, tag_name, version, base_url, staging_dir = sys.argv[1:7]
           base_url = base_url.rstrip("/")
 
+          file_names = sorted(
+              name for name in os.listdir(staging_dir)
+              if os.path.isfile(os.path.join(staging_dir, name))
+          )
+          if not file_names:
+              raise SystemExit("error: no release artifacts found in dist/staging")
+
           assets = []
-          for name in sorted(os.listdir(staging_dir)):
+          for name in file_names:
               path = os.path.join(staging_dir, name)
-              if not os.path.isfile(path):
-                  continue
               with open(path, "rb") as fh:
                   digest = hashlib.sha256(fh.read()).hexdigest()
               assets.append({
@@ -321,21 +340,86 @@ jobs:
                   "sha256": digest,
               })
 
-          if not assets:
-              raise SystemExit("error: no release artifacts found in dist/staging")
-
           payload = {
               "tag_name": tag_name,
               "version": version,
               "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "assets": assets,
           }
-
           with open(manifest_path, "w", encoding="utf-8") as fh:
               json.dump(payload, fh, indent=2)
               fh.write("\n")
+
+          def label_for(name: str):
+              if name.startswith("lumis-") and (name.endswith(".tar.gz") or name.endswith(".zip")):
+                  if "darwin-universal" in name:
+                      return ("CLI", "macOS (Universal)")
+                  if "darwin-arm64" in name:
+                      return ("CLI", "macOS (Apple Silicon)")
+                  if "darwin-x86_64" in name:
+                      return ("CLI", "macOS (Intel)")
+                  if "linux-x86_64" in name:
+                      return ("CLI", "Linux (x86_64)")
+                  if "windows-x86_64" in name:
+                      return ("CLI", "Windows (x86_64)")
+              if name.startswith("liblumis_image-") and (name.endswith(".tar.gz") or name.endswith(".zip")):
+                  if "darwin-arm64" in name:
+                      return ("Native Library", "macOS (Apple Silicon)")
+                  if "darwin-x86_64" in name:
+                      return ("Native Library", "macOS (Intel)")
+                  if "linux-x86_64" in name:
+                      return ("Native Library", "Linux (x86_64)")
+                  if "windows-x86_64" in name:
+                      return ("Native Library", "Windows (x86_64)")
+              if name.startswith("LumisImageFFI-") and name.endswith(".xcframework.zip"):
+                  return ("Apple Framework", "macOS / iOS XCFramework")
+              if name.startswith("Dav1dFFI-") and name.endswith(".xcframework.zip"):
+                  return ("Apple Framework", "dav1d XCFramework")
+              if name.startswith("LumisImage-swift-") and name.endswith(".tar.gz"):
+                  return ("Swift Bindings", "UniFFI Swift Package")
+              return None
+
+          rows = []
+          for name in file_names:
+              meta = label_for(name)
+              if meta:
+                  kind, platform = meta
+                  rows.append(f"| {kind} | {platform} | [`{name}`]({base_url}/{name}) |")
+
+          commits = os.environ.get("LUMIS_COMMITS", "").strip()
+          prev_tag = os.environ.get("LUMIS_PREV_TAG", "").strip()
+          repo = os.environ.get("LUMIS_REPO", "").strip()
+          server_url = os.environ.get("LUMIS_SERVER_URL", "").rstrip("/")
+          is_prerelease = "-" in tag_name
+
+          lines = []
+          if commits:
+              lines.append("### Changes")
+              lines.append("")
+              lines.append(commits)
+              lines.append("")
+
+          if rows:
+              lines.append("### Downloads")
+              lines.append("")
+              lines.append("| Package | Platform | Direct (R2) |")
+              lines.append("| --- | --- | --- |")
+              lines.extend(rows)
+              lines.append("")
+
+          checksum_name = f"lumis-{version}-checksums.txt"
+          meta_links = [f"[SHA-256 Checksums]({base_url}/{checksum_name})"]
+          if not is_prerelease:
+              meta_links.append(f"[Release Manifest (`latest.json`)]({base_url}/latest.json)")
+          if prev_tag and repo and server_url:
+              meta_links.append(f"[Full Changelog]({server_url}/{repo}/compare/{prev_tag}...{tag_name})")
+          lines.append(" · ".join(meta_links))
+          lines.append("")
+
+          with open(notes_path, "w", encoding="utf-8") as fh:
+              fh.write("\n".join(lines))
           PY
-          echo "Generated dist/latest.json ($(wc -c < dist/latest.json) bytes)"
+          echo "Generated dist/latest.json and dist/release-notes.md"
 
       - name: Publish to Cloudflare R2 (primary)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_r2 }}
@@ -406,16 +490,20 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
+          RELEASE_TITLE="${RELEASE_TAG#v}"
           PRERELEASE_FLAG=()
           if [[ "${RELEASE_TAG}" == *-* ]]; then
             PRERELEASE_FLAG=(--prerelease)
           fi
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" --clobber dist/staging/*
+            gh release edit "${RELEASE_TAG}" \
+              --title "${RELEASE_TITLE}" \
+              --notes-file "dist/release-notes.md"
           else
             gh release create "${RELEASE_TAG}" \
               "${PRERELEASE_FLAG[@]}" \
-              --title "lumis ${RELEASE_TAG}" \
-              --generate-notes \
+              --title "${RELEASE_TITLE}" \
+              --notes-file "dist/release-notes.md" \
               dist/staging/*
           fi

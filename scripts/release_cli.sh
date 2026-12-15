@@ -412,8 +412,8 @@ if [[ "${UPLOAD_RELEASE}" -eq 1 ]]; then
     run_cmd gh release upload "${RELEASE_TAG}" --repo "${RELEASE_REPO}" --clobber "${PACKAGED_FILES[@]}"
   else
     run_cmd gh release create "${RELEASE_TAG}" --repo "${RELEASE_REPO}" \
-      --title "lumis v${CLI_VERSION}" \
-      --notes "Release archives for lumis CLI v${CLI_VERSION}." \
+      --title "${CLI_VERSION}" \
+      --notes "CLI release ${CLI_VERSION} (primary mirror: ${DOWNLOAD_BASE_URL}/)." \
       "${PACKAGED_FILES[@]}"
   fi
 fi
