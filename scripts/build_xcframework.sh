@@ -15,7 +15,7 @@ RUST_TARGETS=(
 INCLUDE_IOS=0
 SANITIZE_ONLY=0
 DAV1D_INSTALL_ROOT=""
-IPHONEOS_DEPLOYMENT_TARGET=16.0
+export IPHONEOS_DEPLOYMENT_TARGET=16.0
 MIN_IOS_FLAG="-miphoneos-version-min=${IPHONEOS_DEPLOYMENT_TARGET}"
 MIN_IOS_SIM_FLAG="-mios-simulator-version-min=${IPHONEOS_DEPLOYMENT_TARGET}"
 DAV1D_REPO="https://code.videolan.org/videolan/dav1d.git"
@@ -264,13 +264,14 @@ run_with_target_env() {
   dav1d_pkgconfig_dir="$(dav1d_pkgconfig_dir_for_target "$rust_target")"
 
   env \
+    MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}" \
+    IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET}" \
     CC="clang -target ${clang_target} -isysroot ${sdk_path}" \
     CXX="clang++ -target ${clang_target} -isysroot ${sdk_path}" \
     CPPFLAGS="${min_flag}" \
     CFLAGS="-target ${clang_target} -isysroot ${sdk_path} ${min_flag}" \
     CXXFLAGS="-target ${clang_target} -isysroot ${sdk_path} ${min_flag}" \
     LDFLAGS="-target ${clang_target} -isysroot ${sdk_path} ${min_flag}" \
-    RUSTFLAGS="-C link-arg=${min_flag}" \
     PKG_CONFIG_PATH="${dav1d_pkgconfig_dir}" \
     "$@"
 }
