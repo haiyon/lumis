@@ -3,7 +3,7 @@ use std::path::Path;
 use image::DynamicImage;
 use mozjpeg::{ColorSpace, Compress};
 
-use crate::api::{CompressionEffort, GlosoError};
+use crate::api::{CompressionEffort, LumisError};
 use crate::codecs::pixels::flattened_rgb;
 use crate::limits::{validate_image_dimensions, MAX_JPEG_APP1_PAYLOAD_BYTES};
 use crate::output::write_staged_bytes;
@@ -15,11 +15,11 @@ pub(crate) fn compress_jpeg(
     output: &Path,
     quality: u8,
     effort: CompressionEffort,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     validate_image_dimensions("JPEG encoding", image.width(), image.height())?;
     if let Some(exif_data) = exif {
         if exif_data.len() > MAX_JPEG_APP1_PAYLOAD_BYTES {
-            return Err(GlosoError::InvalidInput(format!(
+            return Err(LumisError::InvalidInput(format!(
                 "EXIF metadata ({} bytes) exceeds JPEG APP1 segment limit ({MAX_JPEG_APP1_PAYLOAD_BYTES} bytes)",
                 exif_data.len()
             )));
@@ -42,7 +42,7 @@ pub(crate) fn compress_jpeg(
 
     let mut started = compressor
         .start_compress(Vec::new())
-        .map_err(|error| GlosoError::Compression(format!("JPEG encoding failed: {error}")))?;
+        .map_err(|error| LumisError::Compression(format!("JPEG encoding failed: {error}")))?;
 
     if let Some(icc_data) = icc {
         started.write_icc_profile(icc_data);
@@ -54,11 +54,11 @@ pub(crate) fn compress_jpeg(
 
     started
         .write_scanlines(rgb.as_raw())
-        .map_err(|error| GlosoError::Compression(format!("JPEG scanline write failed: {error}")))?;
+        .map_err(|error| LumisError::Compression(format!("JPEG scanline write failed: {error}")))?;
 
     let jpeg = started
         .finish()
-        .map_err(|error| GlosoError::Compression(format!("JPEG finalize failed: {error}")))?;
+        .map_err(|error| LumisError::Compression(format!("JPEG finalize failed: {error}")))?;
 
     write_staged_bytes(output, &jpeg)
 }

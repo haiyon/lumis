@@ -5,7 +5,7 @@ use image::codecs::gif::{GifDecoder, GifEncoder, Repeat};
 use image::imageops::{resize, FilterType};
 use image::{AnimationDecoder, DynamicImage, Frame, GenericImageView, ImageDecoder};
 
-use crate::api::{CompressionEffort, GlosoError};
+use crate::api::{CompressionEffort, LumisError};
 use crate::limits::{decoder_limits, validate_image_dimensions};
 use crate::output::write_staged_bytes;
 
@@ -16,7 +16,7 @@ pub(crate) fn compress_static_gif(
     output: &Path,
     quality: u8,
     effort: CompressionEffort,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     let (width, height) = image.dimensions();
     validate_image_dimensions("GIF encoding", width, height)?;
 
@@ -29,7 +29,7 @@ pub(crate) fn compress_static_gif(
         let mut encoder = GifEncoder::new_with_speed(&mut buffer, speed);
         encoder
             .encode_frame(frame)
-            .map_err(|error| GlosoError::Compression(format!("GIF encoding failed: {error}")))?;
+            .map_err(|error| LumisError::Compression(format!("GIF encoding failed: {error}")))?;
     }
 
     write_staged_bytes(output, &buffer)
@@ -41,9 +41,9 @@ pub(crate) fn compress_animated_gif(
     max_dimension: Option<u32>,
     quality: u8,
     effort: CompressionEffort,
-) -> Result<(u32, u32), GlosoError> {
+) -> Result<(u32, u32), LumisError> {
     let mut decoder = GifDecoder::new(Cursor::new(input_bytes))
-        .map_err(|error| GlosoError::Compression(format!("GIF decode failed: {error}")))?;
+        .map_err(|error| LumisError::Compression(format!("GIF decode failed: {error}")))?;
     let (src_width, src_height) = decoder.dimensions();
     validate_image_dimensions("animated GIF decoding", src_width, src_height)?;
     let _ = decoder.set_limits(decoder_limits());
@@ -56,13 +56,13 @@ pub(crate) fn compress_animated_gif(
     let mut optimized_frames = Vec::new();
     for frame_result in decoder.into_frames() {
         if optimized_frames.len() >= MAX_GIF_FRAMES {
-            return Err(GlosoError::InvalidInput(format!(
+            return Err(LumisError::InvalidInput(format!(
                 "animated GIF exceeds the {MAX_GIF_FRAMES}-frame limit"
             )));
         }
 
         let frame = frame_result.map_err(|error| {
-            GlosoError::Compression(format!("GIF frame decode failed: {error}"))
+            LumisError::Compression(format!("GIF frame decode failed: {error}"))
         })?;
         let delay = frame.delay();
         let buffer = frame.into_buffer();
@@ -77,7 +77,7 @@ pub(crate) fn compress_animated_gif(
     }
 
     if optimized_frames.is_empty() {
-        return Err(GlosoError::InvalidInput(
+        return Err(LumisError::InvalidInput(
             "animated GIF contains no decodable frames".to_string(),
         ));
     }
@@ -87,10 +87,10 @@ pub(crate) fn compress_animated_gif(
     {
         let mut encoder = GifEncoder::new_with_speed(&mut encoded, speed);
         encoder.set_repeat(Repeat::Infinite).map_err(|error| {
-            GlosoError::Compression(format!("GIF repeat setup failed: {error}"))
+            LumisError::Compression(format!("GIF repeat setup failed: {error}"))
         })?;
         encoder.encode_frames(optimized_frames).map_err(|error| {
-            GlosoError::Compression(format!("animated GIF encode failed: {error}"))
+            LumisError::Compression(format!("animated GIF encode failed: {error}"))
         })?;
     }
 

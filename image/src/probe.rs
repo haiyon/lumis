@@ -1,4 +1,4 @@
-use crate::api::{GlosoError, ImageFormat};
+use crate::api::{ImageFormat, LumisError};
 use crate::probe_avif::inspect_avif_header;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub(crate) struct ContainerPrecheck {
 pub(crate) fn precheck_container_metadata(
     bytes: &[u8],
     format: ImageFormat,
-) -> Result<Option<ContainerPrecheck>, GlosoError> {
+) -> Result<Option<ContainerPrecheck>, LumisError> {
     match format {
         ImageFormat::Png => inspect_png_header(bytes),
         ImageFormat::Gif => inspect_gif_header(bytes),
@@ -42,7 +42,7 @@ pub(crate) fn is_avif_signature(header: &[u8]) -> bool {
         .any(|brand| brand == b"avif" || brand == b"avis")
 }
 
-fn inspect_png_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, GlosoError> {
+fn inspect_png_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, LumisError> {
     const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
     if bytes.len() < PNG_SIGNATURE.len() || &bytes[..8] != PNG_SIGNATURE {
         return Ok(None);
@@ -117,9 +117,9 @@ fn inspect_png_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, GlosoEr
     }))
 }
 
-fn inspect_gif_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, GlosoError> {
+fn inspect_gif_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, LumisError> {
     if bytes.len() < 13 || !(bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
-        return Err(GlosoError::Compression("invalid GIF header".to_string()));
+        return Err(LumisError::Compression("invalid GIF header".to_string()));
     }
 
     let width = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
@@ -133,15 +133,15 @@ fn inspect_gif_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, GlosoEr
     }))
 }
 
-fn gif_bytes_are_animated(bytes: &[u8]) -> Result<bool, GlosoError> {
+fn gif_bytes_are_animated(bytes: &[u8]) -> Result<bool, LumisError> {
     let mut offset = 13_usize;
     if bytes[10] & 0x80 != 0 {
         let entries = 1_usize << (usize::from(bytes[10] & 0x07) + 1);
         offset = offset
             .checked_add(entries.checked_mul(3).ok_or_else(|| {
-                GlosoError::Compression("GIF global color table size overflow".to_string())
+                LumisError::Compression("GIF global color table size overflow".to_string())
             })?)
-            .ok_or_else(|| GlosoError::Compression("GIF offset overflow".to_string()))?;
+            .ok_or_else(|| LumisError::Compression("GIF offset overflow".to_string()))?;
     }
 
     let mut frames = 0_u32;
@@ -150,72 +150,72 @@ fn gif_bytes_are_animated(bytes: &[u8]) -> Result<bool, GlosoError> {
             0x3b => return Ok(frames > 1),
             0x2c => {
                 frames = frames.checked_add(1).ok_or_else(|| {
-                    GlosoError::Compression("GIF frame count overflow".to_string())
+                    LumisError::Compression("GIF frame count overflow".to_string())
                 })?;
                 if frames > 1 {
                     return Ok(true);
                 }
                 offset = offset
                     .checked_add(10)
-                    .ok_or_else(|| GlosoError::Compression("GIF offset overflow".to_string()))?;
+                    .ok_or_else(|| LumisError::Compression("GIF offset overflow".to_string()))?;
                 let packed = *bytes.get(offset - 1).ok_or_else(|| {
-                    GlosoError::Compression("truncated GIF image descriptor".to_string())
+                    LumisError::Compression("truncated GIF image descriptor".to_string())
                 })?;
                 if packed & 0x80 != 0 {
                     let entries = 1_usize << (usize::from(packed & 0x07) + 1);
                     offset = offset
                         .checked_add(entries.checked_mul(3).ok_or_else(|| {
-                            GlosoError::Compression(
+                            LumisError::Compression(
                                 "GIF local color table size overflow".to_string(),
                             )
                         })?)
                         .ok_or_else(|| {
-                            GlosoError::Compression("GIF offset overflow".to_string())
+                            LumisError::Compression("GIF offset overflow".to_string())
                         })?;
                 }
                 offset = offset
                     .checked_add(1)
-                    .ok_or_else(|| GlosoError::Compression("GIF offset overflow".to_string()))?;
+                    .ok_or_else(|| LumisError::Compression("GIF offset overflow".to_string()))?;
                 offset = skip_gif_sub_blocks(bytes, offset)?;
             }
             0x21 => {
                 offset = offset
                     .checked_add(2)
-                    .ok_or_else(|| GlosoError::Compression("GIF offset overflow".to_string()))?;
+                    .ok_or_else(|| LumisError::Compression("GIF offset overflow".to_string()))?;
                 offset = skip_gif_sub_blocks(bytes, offset)?;
             }
-            _ => return Err(GlosoError::Compression("invalid GIF block".to_string())),
+            _ => return Err(LumisError::Compression("invalid GIF block".to_string())),
         }
     }
 
     Ok(false)
 }
 
-fn skip_gif_sub_blocks(bytes: &[u8], mut offset: usize) -> Result<usize, GlosoError> {
+fn skip_gif_sub_blocks(bytes: &[u8], mut offset: usize) -> Result<usize, LumisError> {
     loop {
         let size = usize::from(
             *bytes
                 .get(offset)
-                .ok_or_else(|| GlosoError::Compression("truncated GIF data block".to_string()))?,
+                .ok_or_else(|| LumisError::Compression("truncated GIF data block".to_string()))?,
         );
         offset = offset
             .checked_add(1)
-            .ok_or_else(|| GlosoError::Compression("GIF offset overflow".to_string()))?;
+            .ok_or_else(|| LumisError::Compression("GIF offset overflow".to_string()))?;
         if size == 0 {
             return Ok(offset);
         }
         offset = offset
             .checked_add(size)
-            .ok_or_else(|| GlosoError::Compression("GIF offset overflow".to_string()))?;
+            .ok_or_else(|| LumisError::Compression("GIF offset overflow".to_string()))?;
         if offset > bytes.len() {
-            return Err(GlosoError::Compression(
+            return Err(LumisError::Compression(
                 "truncated GIF data block".to_string(),
             ));
         }
     }
 }
 
-fn inspect_jpeg_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, GlosoError> {
+fn inspect_jpeg_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, LumisError> {
     if bytes.len() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 {
         return Ok(None);
     }
@@ -270,7 +270,7 @@ fn inspect_jpeg_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, GlosoE
     Ok(None)
 }
 
-fn inspect_webp_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, GlosoError> {
+fn inspect_webp_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, LumisError> {
     if bytes.len() < 16 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return Ok(None);
     }

@@ -1,4 +1,4 @@
-use crate::api::GlosoError;
+use crate::api::LumisError;
 use crate::codecs::isobmff::{
     append_basic_box_header, append_full_box_header, parse_iloc_box, serialize_iloc_box,
     IlocExtentRecord, IlocItemRecord, BOX_ILOC,
@@ -21,24 +21,24 @@ pub(crate) fn mux_avif_metadata(
     avif_bytes: &[u8],
     icc: Option<&[u8]>,
     exif: Option<&[u8]>,
-) -> Result<Vec<u8>, GlosoError> {
+) -> Result<Vec<u8>, LumisError> {
     if icc.is_none() && exif.is_none() {
         return Ok(avif_bytes.to_vec());
     }
 
     let top_boxes = parse_top_level_boxes(avif_bytes)?;
     let Some(ftyp_box) = top_boxes.ftyp else {
-        return Err(GlosoError::Compression(
+        return Err(LumisError::Compression(
             "AVIF encoder output is missing required ftyp box".to_string(),
         ));
     };
     let Some(meta_slice) = top_boxes.meta_slice else {
-        return Err(GlosoError::Compression(
+        return Err(LumisError::Compression(
             "AVIF encoder output is missing required meta box".to_string(),
         ));
     };
     let Some(old_mdat) = top_boxes.mdat else {
-        return Err(GlosoError::Compression(
+        return Err(LumisError::Compression(
             "AVIF encoder output is missing required mdat box".to_string(),
         ));
     };
@@ -47,7 +47,7 @@ pub(crate) fn mux_avif_metadata(
             .windows(4)
             .any(|w| w == CONTAINER_TYPE_AVIF)
     {
-        return Err(GlosoError::Compression(
+        return Err(LumisError::Compression(
             "AVIF metadata muxer received non-AVIF container bytes".to_string(),
         ));
     }
@@ -56,7 +56,7 @@ pub(crate) fn mux_avif_metadata(
     let pitm_id = extract_pitm_item_id(&meta_children, old_mdat.start)?;
     let mut parsed_iloc =
         parse_iloc_box(meta_children.iloc_payload.ok_or_else(|| {
-            GlosoError::Compression("AVIF meta box is missing iloc".to_string())
+            LumisError::Compression("AVIF meta box is missing iloc".to_string())
         })?)?;
 
     let exif_block = exif.map(build_exif_item_block);
@@ -68,11 +68,11 @@ pub(crate) fn mux_avif_metadata(
         .max()
         .unwrap_or(1)
         .checked_add(1)
-        .ok_or_else(|| GlosoError::Compression("AVIF item ID overflow".to_string()))?;
+        .ok_or_else(|| LumisError::Compression("AVIF item ID overflow".to_string()))?;
 
     if let Some(ref block) = exif_block {
         let len = u32::try_from(block.len()).map_err(|_| {
-            GlosoError::InvalidInput("EXIF metadata exceeds AVIF 32-bit iloc range".to_string())
+            LumisError::InvalidInput("EXIF metadata exceeds AVIF 32-bit iloc range".to_string())
         })?;
         parsed_iloc.items.push(IlocItemRecord {
             item_id: next_item_id,
@@ -88,7 +88,7 @@ pub(crate) fn mux_avif_metadata(
     let iinf_box = if exif_block.is_some() {
         let existing_iinf = meta_children
             .iinf_payload
-            .ok_or_else(|| GlosoError::Compression("AVIF meta box is missing iinf".to_string()))?;
+            .ok_or_else(|| LumisError::Compression("AVIF meta box is missing iinf".to_string()))?;
         Some(append_exif_infe(existing_iinf, next_item_id)?)
     } else {
         meta_children.iinf_box.map(|s| s.to_vec())
@@ -107,7 +107,7 @@ pub(crate) fn mux_avif_metadata(
     let iprp_box = if let Some(icc_bytes) = icc {
         let existing_iprp = meta_children
             .iprp_payload
-            .ok_or_else(|| GlosoError::Compression("AVIF meta box is missing iprp".to_string()))?;
+            .ok_or_else(|| LumisError::Compression("AVIF meta box is missing iprp".to_string()))?;
         Some(append_icc_to_iprp(existing_iprp, pitm_id, icc_bytes)?)
     } else {
         meta_children.iprp_box.map(|s| s.to_vec())
@@ -125,9 +125,9 @@ pub(crate) fn mux_avif_metadata(
 
     let new_mdat_payload_start = ftyp_box.len() + new_meta_total_len + 8;
     let delta = i64::try_from(new_mdat_payload_start)
-        .map_err(|_| GlosoError::Compression("AVIF mdat offset overflow".to_string()))?
+        .map_err(|_| LumisError::Compression("AVIF mdat offset overflow".to_string()))?
         - i64::try_from(old_mdat.payload_start)
-            .map_err(|_| GlosoError::Compression("AVIF mdat offset overflow".to_string()))?;
+            .map_err(|_| LumisError::Compression("AVIF mdat offset overflow".to_string()))?;
 
     let existing_count = if exif_block.is_some() {
         parsed_iloc.items.len() - 1
@@ -138,13 +138,13 @@ pub(crate) fn mux_avif_metadata(
         if item.base_offset != 0 {
             let shifted_base = i64::from(item.base_offset) + delta;
             item.base_offset = u32::try_from(shifted_base).map_err(|_| {
-                GlosoError::Compression("AVIF iloc base offset overflow".to_string())
+                LumisError::Compression("AVIF iloc base offset overflow".to_string())
             })?;
         } else {
             for extent in &mut item.extents {
                 let shifted = i64::from(extent.offset) + delta;
                 extent.offset = u32::try_from(shifted).map_err(|_| {
-                    GlosoError::Compression("AVIF iloc extent offset overflow".to_string())
+                    LumisError::Compression("AVIF iloc extent offset overflow".to_string())
                 })?;
             }
         }
@@ -153,9 +153,9 @@ pub(crate) fn mux_avif_metadata(
     if exif_block.is_some() {
         let exif_file_offset = new_mdat_payload_start
             .checked_add(old_mdat.payload.len())
-            .ok_or_else(|| GlosoError::Compression("AVIF EXIF mdat offset overflow".to_string()))?;
+            .ok_or_else(|| LumisError::Compression("AVIF EXIF mdat offset overflow".to_string()))?;
         let exif_offset_u32 = u32::try_from(exif_file_offset).map_err(|_| {
-            GlosoError::InvalidInput("AVIF file exceeds 4 GiB offset limit".to_string())
+            LumisError::InvalidInput("AVIF file exceeds 4 GiB offset limit".to_string())
         })?;
         if let Some(exif_item) = parsed_iloc.items.last_mut() {
             exif_item.extents[0].offset = exif_offset_u32;
@@ -209,7 +209,7 @@ struct MdatSlice<'a> {
     payload: &'a [u8],
 }
 
-fn parse_top_level_boxes(data: &[u8]) -> Result<TopLevelBoxes<'_>, GlosoError> {
+fn parse_top_level_boxes(data: &[u8]) -> Result<TopLevelBoxes<'_>, LumisError> {
     let mut offset = 0;
     let mut ftyp = None;
     let mut meta_slice = None;
@@ -255,9 +255,9 @@ struct MetaChildren<'a> {
     others: Vec<&'a [u8]>,
 }
 
-fn parse_meta_children(meta_payload: &[u8]) -> Result<MetaChildren<'_>, GlosoError> {
+fn parse_meta_children(meta_payload: &[u8]) -> Result<MetaChildren<'_>, LumisError> {
     if meta_payload.len() < 4 {
-        return Err(GlosoError::Compression(
+        return Err(LumisError::Compression(
             "AVIF meta box is truncated".to_string(),
         ));
     }
@@ -318,12 +318,12 @@ fn parse_meta_children(meta_payload: &[u8]) -> Result<MetaChildren<'_>, GlosoErr
     Ok(children)
 }
 
-fn extract_pitm_item_id(meta: &MetaChildren<'_>, _mdat_start: usize) -> Result<u16, GlosoError> {
+fn extract_pitm_item_id(meta: &MetaChildren<'_>, _mdat_start: usize) -> Result<u16, LumisError> {
     let Some(payload) = meta.pitm_payload else {
         return Ok(1);
     };
     if payload.len() < 6 {
-        return Err(GlosoError::Compression(
+        return Err(LumisError::Compression(
             "AVIF pitm box is truncated".to_string(),
         ));
     }
@@ -333,30 +333,30 @@ fn extract_pitm_item_id(meta: &MetaChildren<'_>, _mdat_start: usize) -> Result<u
     } else if payload.len() >= 8 {
         let id = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
         u16::try_from(id)
-            .map_err(|_| GlosoError::Compression("AVIF primary item ID exceeds u16".to_string()))
+            .map_err(|_| LumisError::Compression("AVIF primary item ID exceeds u16".to_string()))
     } else {
-        Err(GlosoError::Compression(
+        Err(LumisError::Compression(
             "AVIF pitm v1 box is truncated".to_string(),
         ))
     }
 }
 
-fn append_exif_infe(iinf_payload: &[u8], exif_item_id: u16) -> Result<Vec<u8>, GlosoError> {
+fn append_exif_infe(iinf_payload: &[u8], exif_item_id: u16) -> Result<Vec<u8>, LumisError> {
     if iinf_payload.len() < 6 {
-        return Err(GlosoError::Compression(
+        return Err(LumisError::Compression(
             "AVIF iinf box is truncated".to_string(),
         ));
     }
     let version = iinf_payload[0];
     if version != 0 {
-        return Err(GlosoError::Compression(format!(
+        return Err(LumisError::Compression(format!(
             "unsupported AVIF iinf version {version} during metadata muxing"
         )));
     }
     let existing_count = u16::from_be_bytes([iinf_payload[4], iinf_payload[5]]);
     let updated_count = existing_count
         .checked_add(1)
-        .ok_or_else(|| GlosoError::Compression("AVIF iinf entry count overflow".to_string()))?;
+        .ok_or_else(|| LumisError::Compression("AVIF iinf entry count overflow".to_string()))?;
 
     // Build infe v2 box: 12-byte full header + 2(id) + 2(protection=0) + 4("Exif") + 1(nul) = 21 bytes
     let mut infe = Vec::with_capacity(21);
@@ -379,7 +379,7 @@ fn build_updated_iref(
     existing_iref_payload: Option<&[u8]>,
     exif_item_id: u16,
     pitm_id: u16,
-) -> Result<Vec<u8>, GlosoError> {
+) -> Result<Vec<u8>, LumisError> {
     let mut cdsc = Vec::with_capacity(14);
     append_basic_box_header(&mut cdsc, *b"cdsc", 14)?;
     cdsc.extend_from_slice(&exif_item_id.to_be_bytes());
@@ -389,7 +389,7 @@ fn build_updated_iref(
     let existing_entries = match existing_iref_payload {
         Some(payload) if payload.len() >= 4 => &payload[4..],
         Some(_) => {
-            return Err(GlosoError::Compression(
+            return Err(LumisError::Compression(
                 "AVIF iref box is truncated".to_string(),
             ));
         }
@@ -408,7 +408,7 @@ fn append_icc_to_iprp(
     iprp_payload: &[u8],
     pitm_id: u16,
     icc_bytes: &[u8],
-) -> Result<Vec<u8>, GlosoError> {
+) -> Result<Vec<u8>, LumisError> {
     let mut ipco_payload: Option<&[u8]> = None;
     let mut ipma_payload: Option<&[u8]> = None;
     let mut offset = 0;
@@ -426,9 +426,9 @@ fn append_icc_to_iprp(
     }
 
     let ipco_payload = ipco_payload
-        .ok_or_else(|| GlosoError::Compression("AVIF iprp is missing ipco".to_string()))?;
+        .ok_or_else(|| LumisError::Compression("AVIF iprp is missing ipco".to_string()))?;
     let ipma_payload = ipma_payload
-        .ok_or_else(|| GlosoError::Compression("AVIF iprp is missing ipma".to_string()))?;
+        .ok_or_else(|| LumisError::Compression("AVIF iprp is missing ipma".to_string()))?;
 
     let mut existing_prop_count = 0_usize;
     let mut prop_offset = 0;
@@ -443,7 +443,7 @@ fn append_icc_to_iprp(
     let new_prop_index = u8::try_from(existing_prop_count + 1)
         .ok()
         .filter(|index| *index <= 0x7f)
-        .ok_or_else(|| GlosoError::Compression("AVIF ipco property index overflow".to_string()))?;
+        .ok_or_else(|| LumisError::Compression("AVIF ipco property index overflow".to_string()))?;
 
     // Build colr('prof') box: 8 header + 4 "prof" + icc_bytes
     let colr_len = 12 + icc_bytes.len();
@@ -471,16 +471,16 @@ fn append_ipma_association(
     ipma_payload: &[u8],
     target_item_id: u16,
     prop_index_1based: u8,
-) -> Result<Vec<u8>, GlosoError> {
+) -> Result<Vec<u8>, LumisError> {
     if ipma_payload.len() < 8 {
-        return Err(GlosoError::Compression(
+        return Err(LumisError::Compression(
             "AVIF ipma box is truncated".to_string(),
         ));
     }
     let version = ipma_payload[0];
     let flags = u32::from_be_bytes([0, ipma_payload[1], ipma_payload[2], ipma_payload[3]]);
     if version != 0 || (flags & 1) != 0 {
-        return Err(GlosoError::Compression(
+        return Err(LumisError::Compression(
             "unsupported AVIF ipma box encoding during metadata muxing".to_string(),
         ));
     }
@@ -498,7 +498,7 @@ fn append_ipma_association(
 
     for _ in 0..entry_count {
         if cursor + 3 > ipma_payload.len() {
-            return Err(GlosoError::Compression(
+            return Err(LumisError::Compression(
                 "AVIF ipma entry is truncated".to_string(),
             ));
         }
@@ -507,7 +507,7 @@ fn append_ipma_association(
         let props_start = cursor + 3;
         let props_end = props_start + usize::from(assoc_count);
         if props_end > ipma_payload.len() {
-            return Err(GlosoError::Compression(
+            return Err(LumisError::Compression(
                 "AVIF ipma associations are truncated".to_string(),
             ));
         }
@@ -516,7 +516,7 @@ fn append_ipma_association(
         if item_id == target_item_id {
             found_target = true;
             let next_assoc = assoc_count.checked_add(1).ok_or_else(|| {
-                GlosoError::Compression("AVIF ipma association count overflow".to_string())
+                LumisError::Compression("AVIF ipma association count overflow".to_string())
             })?;
             rebuilt_entries.push(next_assoc);
             rebuilt_entries.extend_from_slice(&ipma_payload[props_start..props_end]);
@@ -532,7 +532,7 @@ fn append_ipma_association(
     if !found_target {
         updated_entry_count = entry_count
             .checked_add(1)
-            .ok_or_else(|| GlosoError::Compression("AVIF ipma entry count overflow".to_string()))?;
+            .ok_or_else(|| LumisError::Compression("AVIF ipma entry count overflow".to_string()))?;
         rebuilt_entries.extend_from_slice(&target_item_id.to_be_bytes());
         rebuilt_entries.push(1);
         rebuilt_entries.push(prop_index_1based & 0x7f);

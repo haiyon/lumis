@@ -53,13 +53,7 @@ pub(crate) fn find_similar_images(
     let canonical_root = std::fs::canonicalize(dir).ok();
     let mut files: Vec<PathBuf> = WalkDir::new(dir)
         .into_iter()
-        .filter_entry(|entry| {
-            entry.depth() == 0
-                || entry
-                    .file_name()
-                    .to_str()
-                    .is_none_or(|name| !name.starts_with('.'))
-        })
+        .filter_entry(|entry| !crate::safety::is_hidden_entry(entry))
         .filter_map(|entry| entry.ok())
         .filter(|entry| {
             crate::safety::is_safe_regular_file(entry.path(), canonical_root.as_deref())
@@ -84,7 +78,7 @@ pub(crate) fn find_similar_images(
             .map(|path| {
                 Optimizer::new()
                     .fingerprint(path.display().to_string())
-                    .map_err(|error| format!("{}: {}", path.display(), error))
+                    .map_err(|error| format!("{}: {error}", path.display()))
             })
             .collect()
     });

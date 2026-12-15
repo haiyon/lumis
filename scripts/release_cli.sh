@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Builds, packages, verifies, and optionally publishes official macOS `lumis` CLI release archives.
-# Produced artifact names match Gloso's `CLIReleaseAssetMatcher`.
+# Builds, packages, verifies, and optionally publishes `lumis` CLI release archives.
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LUMIS_MANIFEST="${ROOT_DIR}/Cargo.toml"
 OUT_DIR="${ROOT_DIR}/dist/cli"
-ARCH_MODE="all"
+HOST_OS="$(uname -s)"
+HOST_ARCH="$(uname -m)"
+ARCH_MODE=""
+TARGET_TRIPLE=""
 VERSION_OVERRIDE=""
 RELEASE_TAG=""
 RELEASE_REPO="${LUMIS_RELEASE_REPO:-haiyon/lumis}"
@@ -24,9 +26,11 @@ Options:
   --version <semver>       Override CLI version (default: read from Cargo.toml)
   --tag <tag>              GitHub release tag (default: v<version>)
   --repo <owner/repo>      GitHub release repository (default: $LUMIS_RELEASE_REPO or haiyon/lumis)
-  --arch <mode>            arm64 | x86_64 | universal | all (default: all)
+  --arch <mode>            macOS: arm64 | x86_64 | universal | all (default: all)
+                           Linux: host | x86_64 | arm64 (default: host)
+  --target <triple>        Explicit Rust target triple (overrides --arch)
   --out-dir <path>         Output directory for release archives (default: dist/cli)
-  --sign-identity <id>     Optional codesign identity (default: $DEVELOPER_ID_APPLICATION)
+  --sign-identity <id>     Optional macOS codesign identity (default: $DEVELOPER_ID_APPLICATION)
   --skip-tests             Skip cargo clippy & cargo test pre-flight
   --upload                 Upload packaged archives & checksums via `gh release`
   --dry-run                Print commands without executing them
@@ -44,8 +48,35 @@ run_cmd() {
   "$@"
 }
 
+compute_sha256() {
+  local target_file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${target_file}" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${target_file}" | awk '{print $1}'
+  else
+    echo "Error: Neither sha256sum nor shasum is available" >&2
+    exit 1
+  fi
+}
+
+write_sha256_file() {
+  local dir="$1"
+  local filename="$2"
+  local output_name="$3"
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "${dir}" && sha256sum "${filename}" > "${output_name}")
+  else
+    (cd "${dir}" && shasum -a 256 "${filename}" > "${output_name}")
+  fi
+}
+
 file_size_bytes() {
-  stat -f%z "$1"
+  if [[ "${HOST_OS}" == "Darwin" ]]; then
+    stat -f%z "$1"
+  else
+    stat -c%s "$1"
+  fi
 }
 
 verify_sha256_file() {
@@ -53,7 +84,7 @@ verify_sha256_file() {
   local sha_file="$2"
   local expected actual
   expected="$(awk '{print $1}' "${sha_file}")"
-  actual="$(shasum -a 256 "${artifact}" | awk '{print $1}')"
+  actual="$(compute_sha256 "${artifact}")"
   if [[ -z "${expected}" || "${expected}" != "${actual}" ]]; then
     echo "Error: SHA-256 mismatch for $(basename "${artifact}")" >&2
     exit 1
@@ -66,6 +97,7 @@ while [[ $# -gt 0 ]]; do
     --tag) RELEASE_TAG="$2"; shift 2 ;;
     --repo) RELEASE_REPO="$2"; shift 2 ;;
     --arch) ARCH_MODE="$2"; shift 2 ;;
+    --target) TARGET_TRIPLE="$2"; shift 2 ;;
     --out-dir) OUT_DIR="$2"; shift 2 ;;
     --sign-identity) SIGN_IDENTITY="$2"; shift 2 ;;
     --skip-tests) SKIP_TESTS=1; shift ;;
@@ -76,13 +108,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-case "${ARCH_MODE}" in
-  arm64|x86_64|universal|all) ;;
-  *) echo "Error: Unsupported --arch '${ARCH_MODE}' (expected arm64, x86_64, universal, or all)" >&2; exit 1 ;;
-esac
-
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
-export PATH="/opt/homebrew/bin:${HOME}/.cargo/bin:${PATH}"
+if [[ "${HOST_OS}" == "Darwin" ]]; then
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+  export PATH="/opt/homebrew/bin:${HOME}/.cargo/bin:${PATH}"
+  ARCH_MODE="${ARCH_MODE:-all}"
+else
+  export PATH="${HOME}/.cargo/bin:${PATH}"
+  ARCH_MODE="${ARCH_MODE:-host}"
+fi
 
 read_cli_version() {
   local ver
@@ -100,7 +133,7 @@ if [[ -z "${CLI_VERSION}" ]]; then
 fi
 RELEASE_TAG="${RELEASE_TAG:-v${CLI_VERSION}}"
 
-echo "==> Packaging lumis CLI v${CLI_VERSION} (arch=${ARCH_MODE}, tag=${RELEASE_TAG})"
+echo "==> Packaging lumis CLI v${CLI_VERSION} (os=${HOST_OS}, arch=${ARCH_MODE}, tag=${RELEASE_TAG})"
 
 if [[ "${SKIP_TESTS}" -eq 0 ]]; then
   echo "==> Running Rust clippy and unit tests"
@@ -109,31 +142,32 @@ if [[ "${SKIP_TESTS}" -eq 0 ]]; then
 fi
 
 build_target() {
-  local target_triple="$1"
-  echo "==> Building lumis for ${target_triple}"
-  run_cmd cargo build --release --locked --manifest-path "${LUMIS_MANIFEST}" --package lumis --bin lumis --target "${target_triple}"
+  local triple="$1"
+  echo "==> Building lumis for ${triple}"
+  run_cmd cargo build --release --locked --manifest-path "${LUMIS_MANIFEST}" --package lumis --bin lumis --target "${triple}"
 }
 
 sign_binary_if_configured() {
   local bin_path="$1"
-  if [[ -n "${SIGN_IDENTITY}" ]]; then
+  if [[ "${HOST_OS}" == "Darwin" && -n "${SIGN_IDENTITY}" ]]; then
     echo "==> Codesigning $(basename "${bin_path}")"
     run_cmd codesign --force --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${bin_path}"
     run_cmd codesign --verify --strict --verbose=2 "${bin_path}"
   fi
 }
 
-package_binary() {
+package_tarball() {
   local bin_path="$1"
-  local arch_label="$2"
-  local archive_name="lumis-${CLI_VERSION}-darwin-${arch_label}.tar.gz"
+  local platform_label="$2"
+  local arch_label="$3"
+  local archive_name="lumis-${CLI_VERSION}-${platform_label}-${arch_label}.tar.gz"
   local archive_path="${OUT_DIR}/${archive_name}"
   local sha_path="${archive_path}.sha256"
 
   echo "==> Archiving ${archive_name}"
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "[dry-run] tar -czf ${archive_path} -C <staging> lumis"
-    echo "[dry-run] shasum -a 256 ${archive_path} > ${sha_path}"
+    echo "[dry-run] sha256 ${archive_path} > ${sha_path}"
     return 0
   fi
 
@@ -147,44 +181,103 @@ package_binary() {
 
   mkdir -p "${OUT_DIR}"
   tar -czf "${archive_path}" -C "${stage_dir}" lumis
-  (cd "${OUT_DIR}" && shasum -a 256 "${archive_name}" > "${archive_name}.sha256")
+  write_sha256_file "${OUT_DIR}" "${archive_name}" "${archive_name}.sha256"
   verify_sha256_file "${archive_path}" "${sha_path}"
   echo "    $(basename "${archive_path}") ($(file_size_bytes "${archive_path}") bytes)"
   PACKAGED_FILES+=("${archive_path}" "${sha_path}")
+  ARCHIVE_NAMES+=("${archive_name}")
 }
 
-ARM64_BIN="${ROOT_DIR}/target/aarch64-apple-darwin/release/lumis"
-X86_64_BIN="${ROOT_DIR}/target/x86_64-apple-darwin/release/lumis"
 PACKAGED_FILES=()
+ARCHIVE_NAMES=()
 
-case "${ARCH_MODE}" in
-  arm64)
-    build_target aarch64-apple-darwin
-    package_binary "${ARM64_BIN}" arm64
-    ;;
-  x86_64)
-    build_target x86_64-apple-darwin
-    package_binary "${X86_64_BIN}" x86_64
-    ;;
-  universal|all)
-    build_target aarch64-apple-darwin
-    build_target x86_64-apple-darwin
-    if [[ "${ARCH_MODE}" == "all" ]]; then
-      package_binary "${ARM64_BIN}" arm64
-      package_binary "${X86_64_BIN}" x86_64
-    fi
-    UNIVERSAL_STAGE="$(mktemp -d)"
-    UNIVERSAL_BIN="${UNIVERSAL_STAGE}/lumis"
-    echo "==> Creating universal Mach-O binary via lipo"
-    run_cmd lipo -create "${ARM64_BIN}" "${X86_64_BIN}" -output "${UNIVERSAL_BIN}"
-    package_binary "${UNIVERSAL_BIN}" universal
-    rm -rf "${UNIVERSAL_STAGE}"
-    ;;
-esac
+if [[ -n "${TARGET_TRIPLE}" ]]; then
+  build_target "${TARGET_TRIPLE}"
+  case "${TARGET_TRIPLE}" in
+    aarch64-apple-darwin)
+      package_tarball "${ROOT_DIR}/target/${TARGET_TRIPLE}/release/lumis" darwin arm64
+      ;;
+    x86_64-apple-darwin)
+      package_tarball "${ROOT_DIR}/target/${TARGET_TRIPLE}/release/lumis" darwin x86_64
+      ;;
+    x86_64-unknown-linux-gnu|x86_64-unknown-linux-musl)
+      package_tarball "${ROOT_DIR}/target/${TARGET_TRIPLE}/release/lumis" linux x86_64
+      ;;
+    aarch64-unknown-linux-gnu|aarch64-unknown-linux-musl)
+      package_tarball "${ROOT_DIR}/target/${TARGET_TRIPLE}/release/lumis" linux arm64
+      ;;
+    *)
+      package_tarball "${ROOT_DIR}/target/${TARGET_TRIPLE}/release/lumis" custom "${TARGET_TRIPLE}"
+      ;;
+  esac
+elif [[ "${HOST_OS}" == "Darwin" ]]; then
+  case "${ARCH_MODE}" in
+    arm64|x86_64|universal|all) ;;
+    *) echo "Error: Unsupported macOS --arch '${ARCH_MODE}' (expected arm64, x86_64, universal, or all)" >&2; exit 1 ;;
+  esac
+
+  ARM64_BIN="${ROOT_DIR}/target/aarch64-apple-darwin/release/lumis"
+  X86_64_BIN="${ROOT_DIR}/target/x86_64-apple-darwin/release/lumis"
+
+  case "${ARCH_MODE}" in
+    arm64)
+      build_target aarch64-apple-darwin
+      package_tarball "${ARM64_BIN}" darwin arm64
+      ;;
+    x86_64)
+      build_target x86_64-apple-darwin
+      package_tarball "${X86_64_BIN}" darwin x86_64
+      ;;
+    universal|all)
+      build_target aarch64-apple-darwin
+      build_target x86_64-apple-darwin
+      if [[ "${ARCH_MODE}" == "all" ]]; then
+        package_tarball "${ARM64_BIN}" darwin arm64
+        package_tarball "${X86_64_BIN}" darwin x86_64
+      fi
+      UNIVERSAL_STAGE="$(mktemp -d)"
+      UNIVERSAL_BIN="${UNIVERSAL_STAGE}/lumis"
+      echo "==> Creating universal Mach-O binary via lipo"
+      run_cmd lipo -create "${ARM64_BIN}" "${X86_64_BIN}" -output "${UNIVERSAL_BIN}"
+      package_tarball "${UNIVERSAL_BIN}" darwin universal
+      rm -rf "${UNIVERSAL_STAGE}"
+      ;;
+  esac
+elif [[ "${HOST_OS}" == "Linux" ]]; then
+  if [[ "${ARCH_MODE}" == "host" ]]; then
+    case "${HOST_ARCH}" in
+      x86_64|amd64) ARCH_MODE="x86_64" ;;
+      aarch64|arm64) ARCH_MODE="arm64" ;;
+      *) echo "Error: Unsupported Linux host architecture '${HOST_ARCH}'" >&2; exit 1 ;;
+    esac
+  fi
+
+  case "${ARCH_MODE}" in
+    x86_64)
+      build_target x86_64-unknown-linux-gnu
+      package_tarball "${ROOT_DIR}/target/x86_64-unknown-linux-gnu/release/lumis" linux x86_64
+      ;;
+    arm64)
+      build_target aarch64-unknown-linux-gnu
+      package_tarball "${ROOT_DIR}/target/aarch64-unknown-linux-gnu/release/lumis" linux arm64
+      ;;
+    *)
+      echo "Error: Unsupported Linux --arch '${ARCH_MODE}' (expected host, x86_64, or arm64)" >&2
+      exit 1
+      ;;
+  esac
+else
+  echo "Error: Unsupported host OS '${HOST_OS}'. Pass --target or use GitHub Actions release workflow." >&2
+  exit 1
+fi
 
 CHECKSUMS_FILE="${OUT_DIR}/lumis-${CLI_VERSION}-checksums.txt"
 if [[ "${DRY_RUN}" -eq 0 ]]; then
-  (cd "${OUT_DIR}" && shasum -a 256 lumis-"${CLI_VERSION}"-darwin-*.tar.gz > "$(basename "${CHECKSUMS_FILE}")")
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "${OUT_DIR}" && sha256sum "${ARCHIVE_NAMES[@]}" > "$(basename "${CHECKSUMS_FILE}")")
+  else
+    (cd "${OUT_DIR}" && shasum -a 256 "${ARCHIVE_NAMES[@]}" > "$(basename "${CHECKSUMS_FILE}")")
+  fi
   PACKAGED_FILES+=("${CHECKSUMS_FILE}")
   echo "==> Wrote combined checksums: ${CHECKSUMS_FILE}"
 else
@@ -202,7 +295,7 @@ if [[ "${UPLOAD_RELEASE}" -eq 1 ]]; then
   else
     run_cmd gh release create "${RELEASE_TAG}" --repo "${RELEASE_REPO}" \
       --title "lumis v${CLI_VERSION}" \
-      --notes "Official macOS release archives for lumis CLI v${CLI_VERSION}." \
+      --notes "Release archives for lumis CLI v${CLI_VERSION}." \
       "${PACKAGED_FILES[@]}"
   fi
 fi

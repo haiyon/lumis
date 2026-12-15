@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use crate::api::GlosoError;
+use crate::api::LumisError;
 
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -14,14 +14,14 @@ use std::os::unix::fs::OpenOptionsExt;
 static STAGED_OUTPUT_NONCE: AtomicU64 = AtomicU64::new(0);
 
 /// RAII handle for a staged temporary file created adjacent to the final output.
-/// Deletes the temporary file on drop unless committed cleanly via `commit_to` or `disarm`.
+/// Deletes the temporary file on drop unless committed cleanly via `commit_to` or `discard`.
 pub(crate) struct StagedOutput {
     path: PathBuf,
     armed: bool,
 }
 
 impl StagedOutput {
-    pub(crate) fn reserve(output: &Path) -> Result<Self, GlosoError> {
+    pub(crate) fn reserve(output: &Path) -> Result<Self, LumisError> {
         let path = staged_output_path(output)?;
         Ok(Self { path, armed: true })
     }
@@ -30,7 +30,7 @@ impl StagedOutput {
         &self.path
     }
 
-    pub(crate) fn discard(mut self) -> Result<(), GlosoError> {
+    pub(crate) fn discard(mut self) -> Result<(), LumisError> {
         if self.path.exists() {
             fs::remove_file(&self.path)?;
         }
@@ -38,7 +38,7 @@ impl StagedOutput {
         Ok(())
     }
 
-    pub(crate) fn commit_to(mut self, output: &Path) -> Result<(), GlosoError> {
+    pub(crate) fn commit_to(mut self, output: &Path) -> Result<(), LumisError> {
         enforce_private_permissions(&self.path)?;
         replace_file(&self.path, output)?;
         self.armed = false;
@@ -54,8 +54,11 @@ impl Drop for StagedOutput {
     }
 }
 
-pub(crate) fn staged_output_path(output: &Path) -> Result<PathBuf, GlosoError> {
-    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+pub(crate) fn staged_output_path(output: &Path) -> Result<PathBuf, LumisError> {
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
 
     let base_name = output
@@ -76,13 +79,13 @@ pub(crate) fn staged_output_path(output: &Path) -> Result<PathBuf, GlosoError> {
         }
     }
 
-    Err(GlosoError::Io(format!(
+    Err(LumisError::Io(format!(
         "failed to reserve a temporary output beside {}",
         output.display()
     )))
 }
 
-pub(crate) fn write_staged_bytes(path: &Path, data: &[u8]) -> Result<(), GlosoError> {
+pub(crate) fn write_staged_bytes(path: &Path, data: &[u8]) -> Result<(), LumisError> {
     let mut options = OpenOptions::new();
     options.write(true).truncate(true);
     #[cfg(unix)]
@@ -93,7 +96,7 @@ pub(crate) fn write_staged_bytes(path: &Path, data: &[u8]) -> Result<(), GlosoEr
     Ok(())
 }
 
-pub(crate) fn copy_original_to_output(input: &Path, output: &Path) -> Result<(), GlosoError> {
+pub(crate) fn copy_original_to_output(input: &Path, output: &Path) -> Result<(), LumisError> {
     if input == output {
         return Ok(());
     }
@@ -102,12 +105,46 @@ pub(crate) fn copy_original_to_output(input: &Path, output: &Path) -> Result<(),
     staged.commit_to(output)
 }
 
-pub(crate) fn replace_file(staged_output: &Path, output: &Path) -> Result<(), GlosoError> {
-    fs::rename(staged_output, output)?;
-    Ok(())
+/// Replaces `output` with `staged_output` safely across Unix and Windows.
+pub(crate) fn replace_file(staged_output: &Path, output: &Path) -> Result<(), LumisError> {
+    #[cfg(unix)]
+    {
+        fs::rename(staged_output, output)?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    {
+        if !output.exists() {
+            fs::rename(staged_output, output)?;
+            return Ok(());
+        }
+        let parent = output
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let base_name = output
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("lumis-output");
+        let nonce = STAGED_OUTPUT_NONCE.fetch_add(1, Ordering::Relaxed);
+        let backup = parent.join(format!(".{base_name}.{}.{}.bak", process::id(), nonce));
+
+        fs::rename(output, &backup)?;
+        match fs::rename(staged_output, output) {
+            Ok(()) => {
+                let _ = fs::remove_file(&backup);
+                Ok(())
+            }
+            Err(error) => {
+                let _ = fs::rename(&backup, output);
+                Err(error.into())
+            }
+        }
+    }
 }
 
-fn enforce_private_permissions(path: &Path) -> Result<(), GlosoError> {
+fn enforce_private_permissions(path: &Path) -> Result<(), LumisError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

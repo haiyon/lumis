@@ -8,6 +8,8 @@ use rayon::prelude::*;
 use serde::Serialize;
 use walkdir::WalkDir;
 
+use crate::output::{format_byte_count, format_extension, format_label};
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BatchEntry {
     pub(crate) input_path: PathBuf,
@@ -22,6 +24,20 @@ pub(crate) struct BatchReport {
     pub(crate) total_savings_bytes: i64,
     pub(crate) total_savings_human: String,
     pub(crate) results: Vec<BatchItemReport>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct BatchDryRunItem {
+    pub(crate) input: String,
+    pub(crate) output_stem: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct BatchDryRunReport {
+    pub(crate) dry_run: bool,
+    pub(crate) output_dir: String,
+    pub(crate) total_items: usize,
+    pub(crate) items: Vec<BatchDryRunItem>,
 }
 
 #[derive(Serialize)]
@@ -45,6 +61,21 @@ pub(crate) enum BatchItemReport {
         input: String,
         error: String,
     },
+}
+
+pub(crate) fn build_dry_run_report(entries: &[BatchEntry], output_dir: &Path) -> BatchDryRunReport {
+    BatchDryRunReport {
+        dry_run: true,
+        output_dir: output_dir.display().to_string(),
+        total_items: entries.len(),
+        items: entries
+            .iter()
+            .map(|entry| BatchDryRunItem {
+                input: entry.input_path.display().to_string(),
+                output_stem: entry.output_stem.display().to_string(),
+            })
+            .collect(),
+    }
 }
 
 pub(crate) fn run_batch(
@@ -100,7 +131,7 @@ fn process_batch_item(
         Ok(result) => BatchItemReport::Success {
             input,
             output: final_output,
-            format: crate::format_label(result.output_format).to_string(),
+            format: format_label(result.output_format).to_string(),
             original_size: result.original_size,
             optimized_size: result.optimized_size,
             savings_bytes: result.savings_bytes,
@@ -139,15 +170,41 @@ pub(crate) fn build_batch_report(results: Vec<BatchItemReport>) -> BatchReport {
 }
 
 pub(crate) fn collect_batch_entries(
+    inputs: &[PathBuf],
     pattern: Option<&str>,
     input_dir: Option<&Path>,
 ) -> Result<Vec<BatchEntry>> {
-    match (pattern, input_dir) {
-        (Some(pattern), None) => collect_batch_entries_from_pattern(pattern),
-        (None, Some(input_dir)) => collect_batch_entries_from_directory(input_dir),
-        (None, None) => bail!("batch requires either --pattern or --input-dir"),
-        (Some(_), Some(_)) => bail!("choose either --pattern or --input-dir, not both"),
+    match (!inputs.is_empty(), pattern, input_dir) {
+        (true, None, None) => collect_batch_entries_from_paths(inputs),
+        (false, Some(pattern), None) => collect_batch_entries_from_pattern(pattern),
+        (false, None, Some(input_dir)) => collect_batch_entries_from_directory(input_dir),
+        (false, None, None) => {
+            bail!("batch requires positional input paths, --pattern, or --input-dir")
+        }
+        _ => bail!("specify only one input source: positional paths, --pattern, or --input-dir"),
     }
+}
+
+pub(crate) fn collect_batch_entries_from_paths(inputs: &[PathBuf]) -> Result<Vec<BatchEntry>> {
+    let mut paths = Vec::new();
+    for path in inputs {
+        if !path.exists() {
+            bail!("input path does not exist: {}", path.display());
+        }
+        if crate::safety::is_safe_regular_file(path, None) && is_supported_input(path) {
+            paths.push(path.clone());
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    let entries = paths
+        .into_iter()
+        .map(|input_path| BatchEntry {
+            output_stem: output_stem_from_file_name(&input_path),
+            input_path,
+        })
+        .collect();
+    Ok(disambiguate_batch_entries(entries))
 }
 
 pub(crate) fn collect_batch_entries_from_pattern(pattern: &str) -> Result<Vec<BatchEntry>> {
@@ -155,11 +212,10 @@ pub(crate) fn collect_batch_entries_from_pattern(pattern: &str) -> Result<Vec<Ba
 
     for expanded_pattern in expand_brace_patterns(pattern)? {
         for result in glob(&expanded_pattern)
-            .with_context(|| format!("invalid glob pattern: {}", expanded_pattern))?
+            .with_context(|| format!("invalid glob pattern: {expanded_pattern}"))?
         {
-            let path = result.with_context(|| {
-                format!("failed to read a path matched by {}", expanded_pattern)
-            })?;
+            let path = result
+                .with_context(|| format!("failed to read a path matched by {expanded_pattern}"))?;
             if crate::safety::is_safe_regular_file(&path, None) && is_supported_input(&path) {
                 paths.push(path);
             }
@@ -239,7 +295,7 @@ fn find_top_level_brace_pair(pattern: &str) -> Result<Option<(usize, usize)>> {
             }
             '}' => {
                 if depth == 0 {
-                    bail!("invalid brace pattern: unmatched }} in {}", pattern);
+                    bail!("invalid brace pattern: unmatched }} in {pattern}");
                 }
                 depth -= 1;
                 if depth == 0 {
@@ -251,7 +307,7 @@ fn find_top_level_brace_pair(pattern: &str) -> Result<Option<(usize, usize)>> {
     }
 
     if depth != 0 {
-        bail!("invalid brace pattern: unmatched {{ in {}", pattern);
+        bail!("invalid brace pattern: unmatched {{ in {pattern}");
     }
 
     Ok(None)
@@ -267,7 +323,7 @@ fn split_brace_choices(body: &str) -> Result<Vec<&str>> {
             '{' => depth += 1,
             '}' => {
                 if depth == 0 {
-                    bail!("invalid brace pattern: unmatched }} in {{{}}}", body);
+                    bail!("invalid brace pattern: unmatched }} in {{{body}}}");
                 }
                 depth -= 1;
             }
@@ -280,7 +336,7 @@ fn split_brace_choices(body: &str) -> Result<Vec<&str>> {
     }
 
     if depth != 0 {
-        bail!("invalid brace pattern: unmatched {{ in {{{}}}", body);
+        bail!("invalid brace pattern: unmatched {{ in {{{body}}}");
     }
 
     choices.push(&body[segment_start..]);
@@ -297,7 +353,10 @@ pub(crate) fn collect_batch_entries_from_directory(input_dir: &Path) -> Result<V
 
     let canonical_root = std::fs::canonicalize(input_dir).ok();
     let mut paths = Vec::new();
-    for entry in WalkDir::new(input_dir) {
+    for entry in WalkDir::new(input_dir)
+        .into_iter()
+        .filter_entry(|entry| !crate::safety::is_hidden_entry(entry))
+    {
         let entry = entry.with_context(|| {
             format!(
                 "failed while scanning input directory {}",
@@ -429,26 +488,4 @@ fn short_path_hash(path: &Path) -> String {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     format!("{:08x}", hash & 0xffff_ffff)
-}
-
-fn format_extension(format: ImageFormat) -> &'static str {
-    match format {
-        ImageFormat::Png => "png",
-        ImageFormat::Jpeg => "jpg",
-        ImageFormat::Gif => "gif",
-        ImageFormat::WebP => "webp",
-        ImageFormat::Avif => "avif",
-    }
-}
-
-pub(crate) fn format_byte_count(bytes: i64) -> String {
-    let units = ["B", "KB", "MB", "GB", "TB"];
-    let sign = if bytes < 0 { "-" } else { "" };
-    let mut size = bytes.unsigned_abs() as f64;
-    let mut unit_idx = 0;
-    while size >= 1024.0 && unit_idx < units.len() - 1 {
-        size /= 1024.0;
-        unit_idx += 1;
-    }
-    format!("{}{:.2} {}", sign, size, units[unit_idx])
 }

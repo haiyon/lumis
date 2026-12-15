@@ -2,16 +2,17 @@
 
 ## Architecture & Scope
 
-- `image/` (`lumis_image`): Core Rust engine for still-image (JPEG, PNG, WebP, AVIF), GIF, and SVG optimization, perceptual fingerprinting, and UniFFI Swift FFI bindings.
-- `cli/` (`lumis`): Standalone CLI frontend exercising `lumis_image` for analysis, batch compression, SVG optimization, fingerprinting, deduplication, and extension validation.
-- `scripts/`: Standalone build, local install, release packaging, and XCFramework/UniFFI generation scripts.
+- `image/` (`lumis_image`): Platform-agnostic Rust media engine for JPEG, PNG, WebP, AVIF, GIF, and SVG optimization, probing, perceptual fingerprinting, palette extraction, and UniFFI FFI bindings (Swift, Kotlin, Python).
+- `cli/` (`lumis`): Cross-platform CLI (`macOS`, `Linux`, `Windows`) built on `lumis_image` with modular source layout under `cli/src/`.
+- `scripts/`: Standalone, product-agnostic installation, release packaging, and UniFFI/XCFramework build scripts.
 
 ## Engineering Standards
 
-- Keep `lumis_image` and `lumis` strictly decoupled from any downstream consumer repository (such as Gloso). Downstream integration happens via published `LumisImageFFI.xcframework` + `Dav1dFFI.xcframework` bindings or released `lumis` CLI archives.
-- Keep `Cargo.lock` committed and run `cargo test --workspace --locked` after dependency or code changes.
-- Preserve exact UniFFI cancellation handling (`CALL_CANCELLED` -> `throw CancellationError()`) and validate generated bindings via `scripts/validate_uniffi_bindings.sh` whenever public FFI signatures change.
-- Use clear, formal production naming and declarative comments across Rust, shell, and workflow files.
+- Keep `lumis_image`, `lumis`, scripts, workflows, and documentation strictly product-agnostic and cross-platform. Never hardcode downstream application paths, names, or schemas.
+- Use platform-safe filesystem operations across Unix and Windows (atomic temp-file writes, rollback-safe replacements, no Unix-only assumptions in shared Rust code).
+- Keep `Cargo.lock` committed and validate with `cargo test --workspace --locked`.
+- Preserve UniFFI cancellation semantics (`CALL_CANCELLED` -> `throw CancellationError()` in Swift bindings) and verify generated Apple bindings with `scripts/validate_uniffi_bindings.sh` when FFI exports change.
+- Use clear, formal production naming and concise declarative documentation across Rust, shell, and workflow files.
 
 ## Verification Gates
 
@@ -23,10 +24,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
 ```
 
-When modifying `image/` FFI exports, rebuild and verify Apple bindings:
+When modifying shell scripts:
 
 ```bash
-./scripts/build_xcframework.sh --package-dir ../gloso/gloso/Lumis
+bash -n scripts/*.sh
 ```
 
 ## Git Commits

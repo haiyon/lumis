@@ -2,11 +2,11 @@ use std::io::Cursor;
 
 use mp4parse::{read_avif, ParseStrictness};
 
-use crate::api::GlosoError;
+use crate::api::LumisError;
 use crate::limits::validate_image_dimensions;
 use crate::probe::{is_avif_signature, read_isobmff_box, ContainerPrecheck};
 
-pub(crate) fn inspect_avif_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, GlosoError> {
+pub(crate) fn inspect_avif_header(bytes: &[u8]) -> Result<Option<ContainerPrecheck>, LumisError> {
     if !is_avif_signature(bytes) {
         return Ok(None);
     }
@@ -30,19 +30,19 @@ pub(crate) fn inspect_avif_header(bytes: &[u8]) -> Result<Option<ContainerPreche
         validate_image_dimensions("AVIF precheck", width, height)?;
     }
     let Some((iw, ih)) = max_by_pixels(&ispe_dims) else {
-        return Err(GlosoError::InvalidInput(
+        return Err(LumisError::InvalidInput(
             "AVIF container is missing required ispe box".to_string(),
         ));
     };
 
     let ctx = read_avif(&mut Cursor::new(bytes), ParseStrictness::Normal).map_err(|error| {
-        GlosoError::InvalidInput(format!(
+        LumisError::InvalidInput(format!(
             "failed to precheck AVIF container structure: {error}"
         ))
     })?;
     let primary_coded = ctx.primary_item_coded_data().unwrap_or_default();
     if primary_coded.is_empty() {
-        return Err(GlosoError::InvalidInput(
+        return Err(LumisError::InvalidInput(
             "AVIF container is missing primary coded item data".to_string(),
         ));
     }
@@ -70,11 +70,11 @@ pub(crate) fn inspect_avif_header(bytes: &[u8]) -> Result<Option<ContainerPreche
     }))
 }
 
-fn inspect_coded_av1_stream(context: &str, data: &[u8]) -> Result<(u32, u32), GlosoError> {
+fn inspect_coded_av1_stream(context: &str, data: &[u8]) -> Result<(u32, u32), LumisError> {
     let mut seq_dims: Vec<(u32, u32)> = Vec::new();
     collect_obu_sequence_dimensions(data, &mut seq_dims, true)?;
     if seq_dims.is_empty() {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "{context} is missing a valid AV1 sequence header"
         )));
     }
@@ -98,7 +98,7 @@ fn collect_meta_boxes(
     meta_children: &[u8],
     ispe_dims: &mut Vec<(u32, u32)>,
     av1c_seq_dims: &mut Vec<(u32, u32)>,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     let mut offset = 0_usize;
     while let Some((child_type, child_payload, next)) = read_isobmff_box(meta_children, offset) {
         if &child_type == b"iprp" {
@@ -116,7 +116,7 @@ fn collect_iprp_boxes(
     iprp_payload: &[u8],
     ispe_dims: &mut Vec<(u32, u32)>,
     av1c_seq_dims: &mut Vec<(u32, u32)>,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     let mut p_off = 0_usize;
     while let Some((ip_type, ip_payload, p_next)) = read_isobmff_box(iprp_payload, p_off) {
         if &ip_type == b"ipco" {
@@ -158,14 +158,14 @@ fn collect_obu_sequence_dimensions(
     data: &[u8],
     seq_dims: &mut Vec<(u32, u32)>,
     strict: bool,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     let mut offset = 0_usize;
     while offset < data.len() {
         let header = data[offset];
         offset += 1;
         if (header >> 7) & 1 != 0 {
             if strict {
-                return Err(GlosoError::InvalidInput(
+                return Err(LumisError::InvalidInput(
                     "AV1 bitstream contains invalid OBU forbidden bit".to_string(),
                 ));
             }
@@ -177,7 +177,7 @@ fn collect_obu_sequence_dimensions(
         if has_extension {
             if offset >= data.len() {
                 if strict {
-                    return Err(GlosoError::InvalidInput(
+                    return Err(LumisError::InvalidInput(
                         "AV1 bitstream OBU extension header is truncated".to_string(),
                     ));
                 }
@@ -188,7 +188,7 @@ fn collect_obu_sequence_dimensions(
         let payload_len = if has_size {
             let Some((len, bytes_read)) = read_leb128(&data[offset..]) else {
                 if strict {
-                    return Err(GlosoError::InvalidInput(
+                    return Err(LumisError::InvalidInput(
                         "AV1 bitstream OBU size header is malformed".to_string(),
                     ));
                 }
@@ -200,13 +200,13 @@ fn collect_obu_sequence_dimensions(
             data.len().saturating_sub(offset)
         };
         let Some(end) = offset.checked_add(payload_len) else {
-            return Err(GlosoError::InvalidInput(
+            return Err(LumisError::InvalidInput(
                 "AV1 bitstream OBU length overflows buffer".to_string(),
             ));
         };
         if end > data.len() {
             if strict {
-                return Err(GlosoError::InvalidInput(
+                return Err(LumisError::InvalidInput(
                     "AV1 bitstream OBU payload is truncated".to_string(),
                 ));
             }
@@ -214,7 +214,7 @@ fn collect_obu_sequence_dimensions(
         }
         if obu_type == 1 {
             let dims = parse_sequence_header_dimensions(&data[offset..end]).ok_or_else(|| {
-                GlosoError::InvalidInput("AV1 sequence header could not be parsed".to_string())
+                LumisError::InvalidInput("AV1 sequence header could not be parsed".to_string())
             })?;
             seq_dims.push(dims);
         }

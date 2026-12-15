@@ -21,8 +21,8 @@ mod tests;
 
 pub use api::{
     AssetFingerprint, ColorPaletteResult, CompressionEffort, CompressionOptions, CompressionResult,
-    GlosoError, ImageFormat, ImageInspectionResult, ImageMetadata, Optimizer, PaletteSwatch,
-    SvgOptimizationResult, VisualSimilarityResult,
+    EngineCapabilities, ImageFormat, ImageInspectionResult, ImageMetadata, LumisError, Optimizer,
+    PaletteSwatch, SvgOptimizationResult, VisualSimilarityResult,
 };
 
 static RAYON_POOL_INIT: Once = Once::new();
@@ -47,7 +47,7 @@ pub(crate) fn init_worker_pool_once() {
 #[cfg(target_os = "macos")]
 fn promote_current_thread_qos_to_user_initiated() {
     // QOS_CLASS_USER_INITIATED (0x19) from <sys/qos.h> prevents macOS priority
-    // inversion when User-initiated Swift tasks wait on Rayon worker threads.
+    // inversion when User-initiated tasks wait on Rayon worker threads.
     const QOS_CLASS_USER_INITIATED: u32 = 0x19;
     extern "C" {
         fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;

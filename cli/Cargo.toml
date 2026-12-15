@@ -1,6 +1,6 @@
 [package]
 name = "lumis"
-description = "Command-line media optimization, fingerprinting, deduplication, and extension validation tool"
+description = "Cross-platform media optimization, inspection, and asset analysis CLI"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -8,7 +8,7 @@ default-run = "lumis"
 
 [[bin]]
 name = "lumis"
-path = "main.rs"
+path = "src/main.rs"
 
 [dependencies]
 lumis_image = { version = "0.1.0", path = "../image" }

@@ -6,7 +6,7 @@ use image::{
 };
 
 use crate::api::{
-    CompressionEffort, CompressionOptions, CompressionResult, GlosoError, ImageFormat,
+    CompressionEffort, CompressionOptions, CompressionResult, ImageFormat, LumisError,
 };
 use crate::codecs::{avif, gif, jpeg, png, webp};
 use crate::formats::{
@@ -31,7 +31,7 @@ pub(crate) fn compress_image(
     input_path: String,
     output_path: String,
     options: CompressionOptions,
-) -> Result<CompressionResult, GlosoError> {
+) -> Result<CompressionResult, LumisError> {
     crate::init_worker_pool_once();
     validate_options(&options)?;
 
@@ -50,7 +50,7 @@ pub(crate) fn compress_image(
                 let fast_target =
                     resolve_target_format(options.format, detected_format, output, has_alpha)?;
                 if info.is_animated && fast_target != ImageFormat::Gif {
-                    return Err(GlosoError::UnsupportedFormat(format!(
+                    return Err(LumisError::UnsupportedFormat(format!(
                         "animated GIF input cannot be converted to {}; choose GIF output: {}",
                         image_format_label(fast_target),
                         input.display()
@@ -133,7 +133,7 @@ pub(crate) fn compress_image(
     )?;
 
     if inspected.is_animated && target_format != ImageFormat::Gif {
-        return Err(GlosoError::UnsupportedFormat(format!(
+        return Err(LumisError::UnsupportedFormat(format!(
             "animated GIF input cannot be converted to {}; choose GIF output: {}",
             image_format_label(target_format),
             input.display()
@@ -286,7 +286,7 @@ fn finalize_staged_result(
     output_dimensions: (u32, u32),
     options: &CompressionOptions,
     metric_reference: Option<&DynamicImage>,
-) -> Result<CompressionResult, GlosoError> {
+) -> Result<CompressionResult, LumisError> {
     let input = Path::new(&input_path);
     let output = Path::new(&output_path);
     let staged_size = fs::metadata(staged.path())?.len();

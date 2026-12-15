@@ -2,14 +2,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{bail, Context, Result};
+use walkdir::DirEntry;
 
-/// Upper bound on automatic default worker count to avoid saturating desktop CPUs and memory.
+/// Upper bound on automatic default worker count to avoid saturating host CPUs and memory.
 pub(crate) const DEFAULT_MAX_WORKERS: usize = 8;
 
 /// Hard safety ceiling on explicit `--workers` requests.
 pub(crate) const HARD_MAX_WORKERS: usize = 32;
 
-/// Maximum single-file input size (512 MiB) accepted for safe CLI inspection/processing.
+/// Maximum single-file input size (512 MiB) accepted for CLI inspection and processing.
 pub(crate) const MAX_SAFE_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -36,7 +37,7 @@ pub(crate) fn resolve_worker_count(requested: Option<usize>) -> Result<usize> {
     }
 }
 
-/// Builds a Rayon thread pool bounded by both the resolved worker limit and actual item count.
+/// Builds a Rayon thread pool bounded by both the resolved worker limit and item count.
 pub(crate) fn build_bounded_thread_pool(
     requested_workers: Option<usize>,
     item_count: usize,
@@ -50,7 +51,16 @@ pub(crate) fn build_bounded_thread_pool(
         .with_context(|| format!("failed to build {label} thread pool"))
 }
 
-/// Checks whether `path` is a safe regular file (non-symlink) within `root_canonical` (when supplied)
+/// Returns `true` for dot-prefixed entries below the traversal root.
+pub(crate) fn is_hidden_entry(entry: &DirEntry) -> bool {
+    entry.depth() > 0
+        && entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with('.'))
+}
+
+/// Checks whether `path` is a regular, non-symlink file within `root_canonical` (when supplied)
 /// and within `MAX_SAFE_INPUT_BYTES`.
 pub(crate) fn is_safe_regular_file(path: &Path, root_canonical: Option<&Path>) -> bool {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
@@ -73,12 +83,11 @@ pub(crate) fn is_safe_regular_file(path: &Path, root_canonical: Option<&Path>) -
     true
 }
 
-/// Validates a direct input path before compression/optimization.
+/// Validates a direct input path before compression or optimization.
 pub(crate) fn validate_input_file_safety(path: &Path) -> Result<()> {
     let meta = std::fs::symlink_metadata(path)
         .with_context(|| format!("cannot inspect input file {}", path.display()))?;
     if meta.file_type().is_symlink() {
-        // Resolve the symlink target and verify it points to a regular file within size bounds.
         let target_meta = std::fs::metadata(path)
             .with_context(|| format!("broken symlink input {}", path.display()))?;
         if !target_meta.is_file() {
@@ -107,7 +116,7 @@ pub(crate) fn validate_input_file_safety(path: &Path) -> Result<()> {
 }
 
 /// Generates a unique hidden sibling temp path preserving the destination file extension.
-fn staging_path_for(target_path: &Path) -> PathBuf {
+fn staging_path_for(target_path: &Path, suffix: &str) -> PathBuf {
     let parent = target_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -120,13 +129,52 @@ fn staging_path_for(target_path: &Path) -> PathBuf {
         .filter(|e| !e.is_empty());
 
     let file_name = match ext {
-        Some(ext) => format!(".lumis-tmp-{pid}-{seq}.{ext}"),
-        None => format!(".lumis-tmp-{pid}-{seq}"),
+        Some(ext) => format!(".lumis-{suffix}-{pid}-{seq}.{ext}"),
+        None => format!(".lumis-{suffix}-{pid}-{seq}"),
     };
     parent.join(file_name)
 }
 
-/// Writes output via a sibling temporary file and atomically renames it into `target_path` on success,
+/// Replaces `target_path` with `staging` safely across Unix and Windows.
+pub(crate) fn replace_file_atomically(staging: &Path, target_path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::rename(staging, target_path)
+            .with_context(|| format!("failed to finalize output file {}", target_path.display()))?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    {
+        if !target_path.exists() {
+            std::fs::rename(staging, target_path).with_context(|| {
+                format!("failed to finalize output file {}", target_path.display())
+            })?;
+            return Ok(());
+        }
+        let backup = staging_path_for(target_path, "bak");
+        std::fs::rename(target_path, &backup).with_context(|| {
+            format!(
+                "failed to stage backup for existing output {}",
+                target_path.display()
+            )
+        })?;
+        match std::fs::rename(staging, target_path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&backup);
+                Ok(())
+            }
+            Err(error) => {
+                let _ = std::fs::rename(&backup, target_path);
+                Err(error).with_context(|| {
+                    format!("failed to finalize output file {}", target_path.display())
+                })
+            }
+        }
+    }
+}
+
+/// Writes output via a sibling temporary file and replaces `target_path` on success,
 /// removing the temporary file if the operation fails so partial outputs are never left behind.
 pub(crate) fn write_output_atomically<T, F>(target_path: &Path, writer: F) -> Result<T>
 where
@@ -137,14 +185,12 @@ where
             .with_context(|| format!("failed to create output directory {}", parent.display()))?;
     }
 
-    let staging = staging_path_for(target_path);
+    let staging = staging_path_for(target_path, "tmp");
     match writer(&staging) {
         Ok(value) => {
-            if let Err(error) = std::fs::rename(&staging, target_path) {
+            if let Err(error) = replace_file_atomically(&staging, target_path) {
                 let _ = std::fs::remove_file(&staging);
-                return Err(error).with_context(|| {
-                    format!("failed to finalize output file {}", target_path.display())
-                });
+                return Err(error);
             }
             Ok(value)
         }

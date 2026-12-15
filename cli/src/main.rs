@@ -1,0 +1,607 @@
+mod args;
+mod batch;
+mod dedupe;
+mod output;
+mod safety;
+mod similar;
+
+#[cfg(test)]
+mod tests;
+
+use anyhow::{bail, Context, Result};
+use clap::Parser;
+use lumis_image::Optimizer;
+
+use crate::args::{resolve_single_output_path, Cli, Command};
+use crate::batch::{
+    build_batch_report, build_dry_run_report, collect_batch_entries, run_batch,
+    validate_batch_directory_boundaries, BatchItemReport, BatchReport,
+};
+use crate::dedupe::scan_duplicates;
+use crate::output::{
+    format_byte_count, format_label, print_metrics, print_metrics_with_indent, AnalyzeJsonOutput,
+    CompressJsonOutput, FingerprintJsonOutput, InfoJsonOutput, InspectJsonOutput,
+    PaletteJsonOutput, PaletteSwatchJson, SvgJsonOutput,
+};
+use crate::similar::find_similar_images;
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let optimizer = Optimizer::new();
+
+    match cli.command {
+        Command::Info { json } => {
+            let caps = optimizer.capabilities();
+            let formats: Vec<String> = caps
+                .supported_formats
+                .iter()
+                .map(|format| format_label(*format).to_string())
+                .collect();
+
+            if json {
+                let payload = InfoJsonOutput {
+                    version: caps.version,
+                    os: std::env::consts::OS.to_string(),
+                    arch: std::env::consts::ARCH.to_string(),
+                    default_workers: safety::default_worker_count(),
+                    max_workers: safety::HARD_MAX_WORKERS,
+                    supported_formats: formats,
+                    max_input_bytes: caps.max_input_bytes,
+                    max_image_width: caps.max_image_width,
+                    max_image_height: caps.max_image_height,
+                    max_image_pixels: caps.max_image_pixels,
+                    max_webp_dimension: caps.max_webp_dimension,
+                };
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!(
+                    "lumis {} ({}/{})",
+                    caps.version,
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                );
+                println!("Formats: {}", formats.join(", "));
+                println!(
+                    "Workers: {} default (max {})",
+                    safety::default_worker_count(),
+                    safety::HARD_MAX_WORKERS
+                );
+                println!(
+                    "Limits: {} max input, {}x{} max dimensions ({} WebP), {}M max pixels",
+                    format_byte_count(caps.max_input_bytes as i64),
+                    caps.max_image_width,
+                    caps.max_image_height,
+                    caps.max_webp_dimension,
+                    caps.max_image_pixels / 1_000_000
+                );
+            }
+        }
+        Command::Inspect {
+            input,
+            palette,
+            colors,
+            json,
+        } => {
+            let inspection = optimizer
+                .analyze_and_fingerprint(input.display().to_string())
+                .with_context(|| format!("failed to inspect {}", input.display()))?;
+            let swatches = if palette {
+                let extracted = optimizer
+                    .extract_palette(input.display().to_string(), Some(colors))
+                    .with_context(|| {
+                        format!("failed to extract palette from {}", input.display())
+                    })?;
+                Some(
+                    extracted
+                        .swatches
+                        .into_iter()
+                        .map(|s| PaletteSwatchJson {
+                            hex: s.hex,
+                            r: s.r,
+                            g: s.g,
+                            b: s.b,
+                            coverage: s.coverage,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                None
+            };
+
+            if json {
+                let payload = InspectJsonOutput {
+                    input: inspection.metadata.input_path,
+                    format: format_label(inspection.metadata.detected_format).to_string(),
+                    file_size: inspection.metadata.file_size,
+                    width: inspection.metadata.width,
+                    height: inspection.metadata.height,
+                    has_alpha: inspection.metadata.has_alpha,
+                    sha256: inspection.sha256,
+                    dhash: inspection.dhash,
+                    dominant_color: inspection.dominant_color,
+                    palette: swatches,
+                };
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!("Input: {}", inspection.metadata.input_path);
+                println!(
+                    "Format: {}",
+                    format_label(inspection.metadata.detected_format)
+                );
+                println!("Size: {} bytes", inspection.metadata.file_size);
+                println!(
+                    "Dimensions: {}x{}",
+                    inspection.metadata.width, inspection.metadata.height
+                );
+                println!(
+                    "Alpha: {}",
+                    if inspection.metadata.has_alpha {
+                        "yes"
+                    } else {
+                        "no"
+                    }
+                );
+                println!("SHA-256: {}", inspection.sha256);
+                println!("dHash: {}", inspection.dhash);
+                if let Some(color) = inspection.dominant_color {
+                    println!("Dominant Color: {color}");
+                }
+                if let Some(swatches) = swatches {
+                    println!("Palette:");
+                    for (index, swatch) in swatches.iter().enumerate() {
+                        println!(
+                            "  {}. {}  rgb({}, {}, {})  ({:.1}%)",
+                            index + 1,
+                            swatch.hex,
+                            swatch.r,
+                            swatch.g,
+                            swatch.b,
+                            swatch.coverage * 100.0
+                        );
+                    }
+                }
+            }
+        }
+        Command::Analyze { input, json } => {
+            let metadata = optimizer
+                .analyze(input.display().to_string())
+                .with_context(|| format!("failed to analyze {}", input.display()))?;
+
+            if json {
+                let payload = AnalyzeJsonOutput {
+                    input: metadata.input_path,
+                    format: format_label(metadata.detected_format).to_string(),
+                    file_size: metadata.file_size,
+                    width: metadata.width,
+                    height: metadata.height,
+                    has_alpha: metadata.has_alpha,
+                };
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!("Input: {}", metadata.input_path);
+                println!("Format: {}", format_label(metadata.detected_format));
+                println!("Size: {} bytes", metadata.file_size);
+                println!("Dimensions: {}x{}", metadata.width, metadata.height);
+                println!("Alpha: {}", if metadata.has_alpha { "yes" } else { "no" });
+            }
+        }
+        Command::Compress {
+            input,
+            output,
+            in_place,
+            compression,
+            json,
+        } => {
+            let target_output =
+                resolve_single_output_path(&input, output, in_place, compression.format)?;
+            let options = compression.to_options();
+            let include_metrics = compression.metrics;
+
+            safety::validate_input_file_safety(&input)?;
+            let mut result = safety::write_output_atomically(&target_output, |staged_output| {
+                optimizer
+                    .compress(
+                        input.display().to_string(),
+                        staged_output.display().to_string(),
+                        options.clone(),
+                    )
+                    .with_context(|| {
+                        format!(
+                            "failed to compress {} -> {}",
+                            input.display(),
+                            target_output.display()
+                        )
+                    })
+            })?;
+            result.output_path = target_output.display().to_string();
+
+            if json {
+                let payload = CompressJsonOutput {
+                    input: result.input_path,
+                    output: result.output_path,
+                    format: format_label(result.output_format).to_string(),
+                    original_size: result.original_size,
+                    optimized_size: result.optimized_size,
+                    width: result.width,
+                    height: result.height,
+                    savings_bytes: result.savings_bytes,
+                    savings_percent: result.savings_percent,
+                    skipped_because_larger: result.skipped_because_larger,
+                    ssim: if include_metrics { result.ssim } else { None },
+                    psnr: if include_metrics { result.psnr } else { None },
+                };
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!("Input: {}", result.input_path);
+                println!("Output: {}", result.output_path);
+                println!("Format: {}", format_label(result.output_format));
+                println!("Original: {} bytes", result.original_size);
+                println!("Optimized: {} bytes", result.optimized_size);
+                println!("Dimensions: {}x{}", result.width, result.height);
+                println!(
+                    "Savings: {} bytes ({:.2}%)",
+                    result.savings_bytes, result.savings_percent
+                );
+                println!(
+                    "Result: {}",
+                    if result.skipped_because_larger {
+                        "kept original because optimized output was larger"
+                    } else {
+                        "optimized output written"
+                    }
+                );
+                if include_metrics {
+                    print_metrics(result.ssim, result.psnr);
+                }
+            }
+        }
+        Command::Batch {
+            inputs,
+            pattern,
+            input_dir,
+            output_dir,
+            compression,
+            workers,
+            dry_run,
+            json,
+        } => {
+            if workers == Some(0) {
+                bail!("--workers must be greater than zero");
+            }
+            if !dry_run && !output_dir.exists() {
+                std::fs::create_dir_all(&output_dir).with_context(|| {
+                    format!("failed to create output directory {}", output_dir.display())
+                })?;
+            }
+
+            if let Some(input_dir) = input_dir.as_deref() {
+                if output_dir.exists() {
+                    validate_batch_directory_boundaries(input_dir, &output_dir)?;
+                }
+            }
+
+            let entries = collect_batch_entries(&inputs, pattern.as_deref(), input_dir.as_deref())?;
+            if dry_run {
+                let report = build_dry_run_report(&entries, &output_dir);
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else if entries.is_empty() {
+                    println!("No supported files matched.");
+                } else {
+                    println!(
+                        "Dry run: {} file(s) would be written under {}:",
+                        report.total_items, report.output_dir
+                    );
+                    for item in &report.items {
+                        println!("  {} -> {}", item.input, item.output_stem);
+                    }
+                }
+                return Ok(());
+            }
+
+            if entries.is_empty() {
+                let empty_report = BatchReport {
+                    total_items: 0,
+                    successes: 0,
+                    failures: 0,
+                    total_savings_bytes: 0,
+                    total_savings_human: format_byte_count(0),
+                    results: Vec::new(),
+                };
+
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&empty_report)?);
+                } else {
+                    println!("No supported files found for batch processing.");
+                }
+                return Ok(());
+            }
+
+            if !json {
+                eprintln!(
+                    "Found {} files. Starting batch processing...",
+                    entries.len()
+                );
+            }
+
+            let options = compression.to_options();
+            let include_metrics = compression.metrics;
+            let reports = run_batch(&entries, &output_dir, options, workers, include_metrics)?;
+            let report = build_batch_report(reports);
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for result in &report.results {
+                    match result {
+                        BatchItemReport::Success {
+                            input, ssim, psnr, ..
+                        } => {
+                            println!("✓ {input}");
+                            if include_metrics {
+                                print_metrics_with_indent(*ssim, *psnr, "  ");
+                            }
+                        }
+                        BatchItemReport::Failure { input, error } => {
+                            eprintln!("✗ {input}: {error}");
+                        }
+                    }
+                }
+
+                println!("\nBatch Summary:");
+                println!("  Total:       {}", report.total_items);
+                println!("  Success:     {}", report.successes);
+                println!("  Failures:    {}", report.failures);
+                println!(
+                    "  Net Savings: {} ({})",
+                    report.total_savings_bytes, report.total_savings_human
+                );
+            }
+
+            if report.failures > 0 {
+                bail!("batch processing failed for {} item(s)", report.failures);
+            }
+        }
+        Command::Svg {
+            input,
+            output,
+            in_place,
+            precision,
+            prefer_smaller_output,
+            no_prefer_smaller_output,
+            json,
+        } => {
+            let target_output = resolve_single_output_path(&input, output, in_place, None)?;
+            safety::validate_input_file_safety(&input)?;
+            let mut result = safety::write_output_atomically(&target_output, |staged_output| {
+                optimizer
+                    .optimize_svg(
+                        input.display().to_string(),
+                        staged_output.display().to_string(),
+                        precision,
+                        prefer_smaller_output && !no_prefer_smaller_output,
+                    )
+                    .with_context(|| {
+                        format!(
+                            "failed to optimize SVG {} -> {}",
+                            input.display(),
+                            target_output.display()
+                        )
+                    })
+            })?;
+            result.output_path = target_output.display().to_string();
+
+            if json {
+                let payload = SvgJsonOutput {
+                    input: result.input_path,
+                    output: result.output_path,
+                    original_size: result.original_size,
+                    optimized_size: result.optimized_size,
+                    savings_bytes: result.savings_bytes,
+                    savings_percent: result.savings_percent,
+                    skipped_because_larger: result.skipped_because_larger,
+                };
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!("Input: {}", result.input_path);
+                println!("Output: {}", result.output_path);
+                println!("Original: {} bytes", result.original_size);
+                println!("Optimized: {} bytes", result.optimized_size);
+                println!(
+                    "Savings: {} bytes ({:.2}%)",
+                    result.savings_bytes, result.savings_percent
+                );
+            }
+        }
+        Command::Fingerprint { input, json } => {
+            let fp = optimizer
+                .fingerprint(input.display().to_string())
+                .with_context(|| format!("failed to fingerprint {}", input.display()))?;
+
+            if json {
+                let payload = FingerprintJsonOutput {
+                    input: fp.input_path,
+                    file_size: fp.file_size,
+                    sha256: fp.sha256,
+                    dhash: fp.dhash,
+                    dominant_color: fp.dominant_color,
+                    width: fp.width,
+                    height: fp.height,
+                    format: fp.detected_format.map(|f| format_label(f).to_string()),
+                };
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!("Input: {}", fp.input_path);
+                println!("Size: {} bytes", fp.file_size);
+                println!("SHA-256: {}", fp.sha256);
+                if let Some(format) = fp.detected_format {
+                    println!("Format: {}", format_label(format));
+                }
+                if let (Some(w), Some(h)) = (fp.width, fp.height) {
+                    println!("Dimensions: {w}x{h}");
+                }
+                if let Some(dhash) = fp.dhash {
+                    println!("dHash: {dhash}");
+                }
+                if let Some(color) = fp.dominant_color {
+                    println!("Dominant Color: {color}");
+                }
+            }
+        }
+        Command::Palette {
+            input,
+            colors,
+            json,
+        } => {
+            let result = optimizer
+                .extract_palette(input.display().to_string(), Some(colors))
+                .with_context(|| format!("failed to extract palette from {}", input.display()))?;
+
+            if json {
+                let payload = PaletteJsonOutput {
+                    input: result.input_path,
+                    width: result.width,
+                    height: result.height,
+                    dominant_color: result.dominant_color,
+                    swatches: result
+                        .swatches
+                        .into_iter()
+                        .map(|s| PaletteSwatchJson {
+                            hex: s.hex,
+                            r: s.r,
+                            g: s.g,
+                            b: s.b,
+                            coverage: s.coverage,
+                        })
+                        .collect(),
+                };
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!("Input: {}", result.input_path);
+                println!("Dimensions: {}x{}", result.width, result.height);
+                if let Some(dominant) = result.dominant_color {
+                    println!("Dominant: {dominant}");
+                }
+                for (index, swatch) in result.swatches.iter().enumerate() {
+                    println!(
+                        "  {}. {}  rgb({}, {}, {})  ({:.1}%)",
+                        index + 1,
+                        swatch.hex,
+                        swatch.r,
+                        swatch.g,
+                        swatch.b,
+                        swatch.coverage * 100.0
+                    );
+                }
+            }
+        }
+        Command::Similar {
+            target,
+            dir,
+            limit,
+            min_score,
+            workers,
+            json,
+        } => {
+            if workers == Some(0) {
+                bail!("--workers must be greater than zero");
+            }
+            let report = find_similar_images(&target, &dir, limit, min_score, workers)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("Target: {}", report.target);
+                if let Some(color) = &report.target_dominant_color {
+                    println!("Target Dominant Color: {color}");
+                }
+                println!("Scanned {} candidate file(s).", report.scanned_files);
+                if report.matches.is_empty() {
+                    println!("No visually similar images found above score {min_score:.2}.");
+                } else {
+                    for (index, item) in report.matches.iter().enumerate() {
+                        let dhash_info = item
+                            .dhash_distance
+                            .map(|d| format!(" dHash={d}"))
+                            .unwrap_or_default();
+                        let color_info = item
+                            .dominant_color
+                            .as_deref()
+                            .map(|c| format!(" color={c}"))
+                            .unwrap_or_default();
+                        println!(
+                            "  {}. [{:.0}%{}{}] {}",
+                            index + 1,
+                            item.score * 100.0,
+                            dhash_info,
+                            color_info,
+                            item.path
+                        );
+                    }
+                }
+            }
+        }
+        Command::Dedupe {
+            dir,
+            threshold,
+            exact_only,
+            workers,
+            json,
+        } => {
+            if workers == Some(0) {
+                bail!("--workers must be greater than zero");
+            }
+            let report = scan_duplicates(&dir, threshold, exact_only, workers)?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("Scanned {} file(s).", report.scanned_files);
+                if report.exact_duplicate_groups.is_empty() {
+                    println!("No exact SHA-256 duplicates found.");
+                } else {
+                    println!(
+                        "Found {} exact duplicate group(s) ({} reclaimable):",
+                        report.exact_duplicate_groups.len(),
+                        report.total_reclaimable_human
+                    );
+                    for group in &report.exact_duplicate_groups {
+                        println!(
+                            "  [{}] ({} bytes x{})",
+                            &group.sha256[..12],
+                            group.file_size,
+                            group.files.len()
+                        );
+                        for file in &group.files {
+                            println!("    - {file}");
+                        }
+                    }
+                }
+
+                if !exact_only {
+                    if report.similar_pairs.is_empty() {
+                        println!(
+                            "No visually similar image pairs found within Hamming distance <= {threshold}."
+                        );
+                    } else {
+                        println!(
+                            "Found {} visually similar image pair(s) (threshold <= {threshold}):",
+                            report.similar_pairs.len()
+                        );
+                        for pair in &report.similar_pairs {
+                            println!(
+                                "  [d={}] {} <-> {}",
+                                pair.hamming_distance, pair.file_a, pair.file_b
+                            );
+                        }
+                    }
+                }
+
+                if !report.failures.is_empty() {
+                    eprintln!("Failed to inspect {} file(s).", report.failures.len());
+                }
+            }
+        }
+    }
+
+    Ok(())
+}

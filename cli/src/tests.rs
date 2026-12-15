@@ -1,36 +1,37 @@
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
+use lumis_image::{CompressionOptions, ImageFormat, Optimizer};
 use tempfile::TempDir;
 
+use crate::args::{
+    resolve_single_output_path, Cli, Command, CompressionArgs, EffortArg, FormatArg,
+};
 use crate::batch::{
-    batch_target_path, collect_batch_entries_from_directory, collect_batch_entries_from_pattern,
-    disambiguate_batch_entries, expand_brace_patterns, resolved_batch_output_format,
-    validate_batch_directory_boundaries, BatchEntry,
+    batch_target_path, collect_batch_entries, collect_batch_entries_from_directory,
+    collect_batch_entries_from_pattern, disambiguate_batch_entries, expand_brace_patterns,
+    resolved_batch_output_format, validate_batch_directory_boundaries, BatchEntry,
 };
 use crate::dedupe::scan_duplicates;
-use crate::ext::{init_extension, validate_extensions};
-use crate::{
-    build_compression_options, Cli, Command, CompressionOptionArgs, EffortArg, ExtCommand,
-    FormatArg,
-};
-use lumis_image::ImageFormat;
 
 #[test]
-fn build_compression_options_keeps_metadata_switches_distinct() {
-    let options = build_compression_options(CompressionOptionArgs {
+fn compression_args_keeps_metadata_switches_distinct() {
+    let args = CompressionArgs {
         quality: 82,
         format: Some(FormatArg::Webp),
         prefer_smaller_output: true,
+        no_prefer_smaller_output: false,
         max_dimension: Some(2560),
         effort: EffortArg::Balanced,
         strip_metadata: false,
+        no_strip_metadata: false,
         strip_exif: true,
         strip_gps: true,
         preserve_icc: true,
-        compute_metrics: false,
         lossy_png: true,
-    });
+        metrics: false,
+    };
+    let options = args.to_options();
 
     assert_eq!(options.format, Some(ImageFormat::WebP));
     assert!(!options.strip_metadata);
@@ -39,6 +40,42 @@ fn build_compression_options_keeps_metadata_switches_distinct() {
     assert!(options.preserve_icc);
     assert!(!options.compute_metrics);
     assert!(options.lossy_png);
+}
+
+#[test]
+fn optimizer_capabilities_and_default_options_are_consistent() {
+    let caps = Optimizer::new().capabilities();
+    assert!(!caps.version.is_empty());
+    assert_eq!(caps.supported_formats.len(), 5);
+    assert!(caps.max_input_bytes > 0);
+    assert!(caps.max_image_width >= caps.max_webp_dimension);
+
+    let defaults = CompressionOptions::default();
+    assert_eq!(defaults.quality, 82);
+    assert!(defaults.prefer_smaller_output);
+    assert!(defaults.strip_metadata);
+    assert!(!defaults.compute_metrics);
+}
+
+#[test]
+fn resolve_single_output_path_supports_explicit_in_place_and_format_derivation() {
+    let input = Path::new("photos/hero.png");
+
+    assert_eq!(
+        resolve_single_output_path(input, Some(PathBuf::from("out/hero.webp")), false, None)
+            .unwrap(),
+        PathBuf::from("out/hero.webp")
+    );
+    assert_eq!(
+        resolve_single_output_path(input, None, true, None).unwrap(),
+        PathBuf::from("photos/hero.png")
+    );
+    assert_eq!(
+        resolve_single_output_path(input, None, false, Some(FormatArg::Webp)).unwrap(),
+        PathBuf::from("photos/hero.webp")
+    );
+    assert!(resolve_single_output_path(input, None, false, Some(FormatArg::Png)).is_err());
+    assert!(resolve_single_output_path(input, None, false, None).is_err());
 }
 
 #[test]
@@ -80,6 +117,18 @@ fn collect_batch_entries_from_directory_recurses_supported_files() {
 }
 
 #[test]
+fn collect_batch_entries_supports_positional_paths() {
+    let temp_dir = TempDir::new().unwrap();
+    let a = temp_dir.path().join("alpha.png");
+    let b = temp_dir.path().join("beta.jpg");
+    std::fs::write(&a, b"png").unwrap();
+    std::fs::write(&b, b"jpg").unwrap();
+
+    let entries = collect_batch_entries(&[a, b], None, None).unwrap();
+    assert_eq!(entries.len(), 2);
+}
+
+#[test]
 fn disambiguate_batch_entries_keeps_duplicate_output_stems_distinct() {
     let temp_dir = TempDir::new().unwrap();
     let first_input = temp_dir.path().join("first").join("logo.png");
@@ -106,19 +155,8 @@ fn disambiguate_batch_entries_keeps_duplicate_output_stems_distinct() {
 }
 
 #[test]
-fn batch_target_path_preserves_relative_output_stem() {
-    let output_stem = PathBuf::from("nested").join("two");
-
-    assert_eq!(
-        batch_target_path(Path::new("out"), &output_stem, ImageFormat::WebP),
-        PathBuf::from("out").join("nested").join("two.webp")
-    );
-}
-
-#[test]
-fn batch_target_path_preserves_dotted_stems() {
+fn batch_target_path_preserves_relative_and_dotted_stems() {
     let output_stem = PathBuf::from("nested").join("photo.v1.final");
-
     assert_eq!(
         batch_target_path(Path::new("out"), &output_stem, ImageFormat::WebP),
         PathBuf::from("out")
@@ -154,13 +192,12 @@ fn disambiguate_batch_entries_avoids_case_insensitive_collisions() {
 }
 
 #[test]
-fn cli_supports_negation_and_json_flags() {
+fn cli_supports_negation_in_place_and_json_flags() {
     let cli = Cli::try_parse_from([
         "lumis",
         "compress",
         "in.png",
-        "--output",
-        "out.webp",
+        "--in-place",
         "--no-prefer-smaller-output",
         "--no-strip-metadata",
         "--lossy-png",
@@ -170,23 +207,22 @@ fn cli_supports_negation_and_json_flags() {
 
     match cli.command {
         Command::Compress {
-            prefer_smaller_output,
-            no_prefer_smaller_output,
-            strip_metadata,
-            no_strip_metadata,
-            lossy_png,
+            in_place,
+            compression,
             json,
             ..
         } => {
-            assert!(!(prefer_smaller_output && !no_prefer_smaller_output));
-            assert!(!(strip_metadata && !no_strip_metadata));
-            assert!(lossy_png);
+            let options = compression.to_options();
+            assert!(in_place);
+            assert!(!options.prefer_smaller_output);
+            assert!(!options.strip_metadata);
+            assert!(options.lossy_png);
             assert!(json);
         }
         _ => panic!("expected Compress command"),
     }
 
-    let cli_explicit_false = Cli::try_parse_from([
+    let cli_batch = Cli::try_parse_from([
         "lumis",
         "batch",
         "--input-dir",
@@ -199,109 +235,93 @@ fn cli_supports_negation_and_json_flags() {
         "false",
         "--strip-metadata",
         "false",
+        "--dry-run",
     ])
     .unwrap();
 
-    match cli_explicit_false.command {
+    match cli_batch.command {
         Command::Batch {
-            prefer_smaller_output,
-            no_prefer_smaller_output,
-            strip_metadata,
-            no_strip_metadata,
-            format,
+            compression,
+            dry_run,
             ..
         } => {
-            assert!(!(prefer_smaller_output && !no_prefer_smaller_output));
-            assert!(!(strip_metadata && !no_strip_metadata));
-            assert!(matches!(format, Some(FormatArg::Gif)));
+            let options = compression.to_options();
+            assert!(!options.prefer_smaller_output);
+            assert!(!options.strip_metadata);
+            assert_eq!(options.format, Some(ImageFormat::Gif));
+            assert!(dry_run);
         }
         _ => panic!("expected Batch command"),
     }
-
-    let cli_analyze = Cli::try_parse_from(["lumis", "analyze", "in.png", "--json"]).unwrap();
-    assert!(matches!(
-        cli_analyze.command,
-        Command::Analyze { json: true, .. }
-    ));
 }
 
 #[test]
-fn cli_parses_svg_fingerprint_dedupe_and_ext_subcommands() {
-    let svg_cli = Cli::try_parse_from([
-        "lumis",
-        "svg",
-        "icon.svg",
-        "-o",
-        "icon.min.svg",
-        "--precision",
-        "3",
-        "--json",
-    ])
-    .unwrap();
+fn cli_parses_all_universal_subcommands() {
     assert!(matches!(
-        svg_cli.command,
+        Cli::try_parse_from(["lumis", "info", "--json"])
+            .unwrap()
+            .command,
+        Command::Info { json: true }
+    ));
+
+    assert!(matches!(
+        Cli::try_parse_from([
+            "lumis",
+            "inspect",
+            "photo.png",
+            "--palette",
+            "--colors",
+            "5",
+            "--json"
+        ])
+        .unwrap()
+        .command,
+        Command::Inspect {
+            palette: true,
+            colors: 5,
+            json: true,
+            ..
+        }
+    ));
+
+    assert!(matches!(
+        Cli::try_parse_from(["lumis", "analyze", "in.png", "--json"])
+            .unwrap()
+            .command,
+        Command::Analyze { json: true, .. }
+    ));
+
+    assert!(matches!(
+        Cli::try_parse_from([
+            "lumis",
+            "svg",
+            "icon.svg",
+            "--in-place",
+            "--precision",
+            "3",
+            "--json",
+        ])
+        .unwrap()
+        .command,
         Command::Svg {
+            in_place: true,
             precision: Some(3),
             json: true,
             ..
         }
     ));
 
-    let fp_cli = Cli::try_parse_from(["lumis", "fingerprint", "photo.png", "--json"]).unwrap();
     assert!(matches!(
-        fp_cli.command,
+        Cli::try_parse_from(["lumis", "fingerprint", "photo.png", "--json"])
+            .unwrap()
+            .command,
         Command::Fingerprint { json: true, .. }
     ));
 
-    let dedupe_cli = Cli::try_parse_from([
-        "lumis",
-        "dedupe",
-        "assets",
-        "--threshold",
-        "8",
-        "--exact-only",
-        "--json",
-    ])
-    .unwrap();
     assert!(matches!(
-        dedupe_cli.command,
-        Command::Dedupe {
-            threshold: 8,
-            exact_only: true,
-            json: true,
-            ..
-        }
-    ));
-
-    let ext_init = Cli::try_parse_from([
-        "lumis",
-        "ext",
-        "init",
-        "My Translator",
-        "--capability",
-        "translation",
-    ])
-    .unwrap();
-    assert!(matches!(
-        ext_init.command,
-        Command::Ext {
-            action: ExtCommand::Init { .. }
-        }
-    ));
-
-    let ext_validate =
-        Cli::try_parse_from(["lumis", "ext", "validate", "extensions", "--json"]).unwrap();
-    assert!(matches!(
-        ext_validate.command,
-        Command::Ext {
-            action: ExtCommand::Validate { json: true, .. }
-        }
-    ));
-
-    let palette_cli =
-        Cli::try_parse_from(["lumis", "palette", "hero.png", "--colors", "5", "--json"]).unwrap();
-    assert!(matches!(
-        palette_cli.command,
+        Cli::try_parse_from(["lumis", "palette", "hero.png", "--colors", "5", "--json"])
+            .unwrap()
+            .command,
         Command::Palette {
             colors: 5,
             json: true,
@@ -309,22 +329,42 @@ fn cli_parses_svg_fingerprint_dedupe_and_ext_subcommands() {
         }
     ));
 
-    let similar_cli = Cli::try_parse_from([
-        "lumis",
-        "similar",
-        "hero.png",
-        "library",
-        "--limit",
-        "8",
-        "--min-score",
-        "0.5",
-        "--json",
-    ])
-    .unwrap();
     assert!(matches!(
-        similar_cli.command,
+        Cli::try_parse_from([
+            "lumis",
+            "similar",
+            "hero.png",
+            "library",
+            "--limit",
+            "8",
+            "--min-score",
+            "0.5",
+            "--json",
+        ])
+        .unwrap()
+        .command,
         Command::Similar {
             limit: 8,
+            json: true,
+            ..
+        }
+    ));
+
+    assert!(matches!(
+        Cli::try_parse_from([
+            "lumis",
+            "dedupe",
+            "assets",
+            "--threshold",
+            "8",
+            "--exact-only",
+            "--json",
+        ])
+        .unwrap()
+        .command,
+        Command::Dedupe {
+            threshold: 8,
+            exact_only: true,
             json: true,
             ..
         }
@@ -343,49 +383,6 @@ fn dedupe_detects_exact_duplicates() {
     assert_eq!(report.exact_duplicate_groups.len(), 1);
     assert_eq!(report.exact_duplicate_groups[0].files.len(), 2);
     assert_eq!(report.total_reclaimable_bytes, 17);
-}
-
-#[test]
-fn ext_init_and_validate_round_trip() {
-    let temp_dir = TempDir::new().unwrap();
-    let ext_dir = temp_dir.path().join("my-translator");
-
-    init_extension("My Translator", Some(&ext_dir), "translation", None).unwrap();
-    let report = validate_extensions(&ext_dir).unwrap();
-    assert_eq!(report.checked, 1);
-    assert_eq!(report.passed, 1);
-    assert_eq!(report.failed, 0);
-
-    let broken_dir = temp_dir.path().join("broken");
-    std::fs::create_dir_all(&broken_dir).unwrap();
-    std::fs::write(
-        broken_dir.join("package.json"),
-        r#"{"name": "broken", "version": "not-semver"}"#,
-    )
-    .unwrap();
-    let broken_report = validate_extensions(&broken_dir).unwrap();
-    assert_eq!(broken_report.failed, 1);
-}
-
-#[test]
-fn ext_validate_supports_nested_multi_capability_extensions() {
-    let temp_dir = TempDir::new().unwrap();
-    for (name, capability) in [
-        ("Alpha Translator", "translation"),
-        ("Beta OCR", "ocr"),
-        ("Gamma Uploader", "upload"),
-        ("Delta Text Action", "textAction"),
-    ] {
-        let dir = temp_dir
-            .path()
-            .join(name.to_ascii_lowercase().replace(' ', "-"));
-        init_extension(name, Some(&dir), capability, None).unwrap();
-    }
-
-    let report = validate_extensions(temp_dir.path()).unwrap();
-    assert_eq!(report.checked, 4);
-    assert_eq!(report.passed, 4);
-    assert_eq!(report.failed, 0, "unexpected failures: {:?}", report.items);
 }
 
 #[test]
@@ -441,7 +438,7 @@ fn resolve_worker_count_bounds_default_and_rejects_zero() {
 }
 
 #[test]
-fn write_output_atomically_cleans_up_temp_file_on_error() {
+fn write_output_atomically_overwrites_existing_and_cleans_up_on_error() {
     let temp_dir = TempDir::new().unwrap();
     let target = temp_dir.path().join("result.webp");
 
@@ -455,11 +452,18 @@ fn write_output_atomically_cleans_up_temp_file_on_error() {
     assert!(leftovers.is_empty());
 
     crate::safety::write_output_atomically(&target, |staged| {
-        std::fs::write(staged, b"final-bytes")?;
+        std::fs::write(staged, b"first-bytes")?;
         Ok(())
     })
     .unwrap();
-    assert_eq!(std::fs::read(&target).unwrap(), b"final-bytes");
+    assert_eq!(std::fs::read(&target).unwrap(), b"first-bytes");
+
+    crate::safety::write_output_atomically(&target, |staged| {
+        std::fs::write(staged, b"updated-bytes")?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"updated-bytes");
 }
 
 #[cfg(unix)]

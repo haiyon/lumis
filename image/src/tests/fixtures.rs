@@ -89,7 +89,7 @@ pub(super) fn write_sample_jpeg_with_exif_and_gps(path: &Path) {
     let mut bytes = fs::read(path).unwrap();
     let mut metadata = Metadata::new();
     metadata.set_tag(ExifTag::ImageDescription(
-        "Gloso metadata sample".to_string(),
+        "Lumis metadata sample".to_string(),
     ));
     metadata.set_tag(ExifTag::GPSLatitudeRef("N".to_string()));
     metadata.set_tag(ExifTag::GPSLatitude(vec![
@@ -429,5 +429,5 @@ pub(super) fn sample_rgba_frame(color: [u8; 4], width: u32, height: u32) -> Vec<
 }
 
 pub(super) fn sample_icc_profile() -> &'static [u8] {
-    b"gloso-test-icc-profile"
+    b"lumis-test-icc-profile"
 }

@@ -3,14 +3,14 @@ use std::path::Path;
 use image::imageops::FilterType;
 use image::{metadata::Orientation, DynamicImage, GenericImageView};
 
-use crate::api::{ColorPaletteResult, GlosoError, PaletteSwatch};
+use crate::api::{ColorPaletteResult, LumisError, PaletteSwatch};
 use crate::formats::validate_input_path;
 use crate::input::inspect_input;
 
 pub(crate) fn extract_palette_file(
     input_path: String,
     max_colors: u32,
-) -> Result<ColorPaletteResult, GlosoError> {
+) -> Result<ColorPaletteResult, LumisError> {
     let path = Path::new(&input_path);
     validate_input_path(path)?;
 

@@ -2,20 +2,20 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use crate::api::{GlosoError, ImageFormat};
+use crate::api::{ImageFormat, LumisError};
 use crate::limits::{validate_image_dimensions, MAX_INPUT_BYTES};
 use crate::probe::{is_avif_signature, precheck_container_metadata, ContainerPrecheck};
 
-pub(crate) fn validate_input_path(input: &Path) -> Result<(), GlosoError> {
+pub(crate) fn validate_input_path(input: &Path) -> Result<(), LumisError> {
     if !input.exists() {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "input file does not exist: {}",
             input.display()
         )));
     }
 
     if !input.is_file() {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "input path is not a file: {}",
             input.display()
         )));
@@ -24,11 +24,11 @@ pub(crate) fn validate_input_path(input: &Path) -> Result<(), GlosoError> {
     Ok(())
 }
 
-pub(crate) fn read_bounded_input_bytes(input: &Path) -> Result<Vec<u8>, GlosoError> {
+pub(crate) fn read_bounded_input_bytes(input: &Path) -> Result<Vec<u8>, LumisError> {
     validate_input_path(input)?;
     let file_size = fs::metadata(input)?.len();
     if file_size > MAX_INPUT_BYTES {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "input file exceeds the {MAX_INPUT_BYTES}-byte limit: {}",
             input.display()
         )));
@@ -40,7 +40,7 @@ pub(crate) fn read_bounded_input_bytes(input: &Path) -> Result<Vec<u8>, GlosoErr
     let mut reader = std::io::BufReader::new(limited);
     reader.read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_INPUT_BYTES {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "input file exceeds the {MAX_INPUT_BYTES}-byte limit: {}",
             input.display()
         )));
@@ -53,7 +53,7 @@ pub(crate) fn read_bounded_input_bytes(input: &Path) -> Result<Vec<u8>, GlosoErr
 pub(crate) fn validate_input_resources(
     input: &Path,
     format: ImageFormat,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     let bytes = read_bounded_input_bytes(input)?;
     validate_input_bytes(input, &bytes, format).map(|_| ())
 }
@@ -62,9 +62,9 @@ pub(crate) fn validate_input_bytes(
     input: &Path,
     bytes: &[u8],
     format: ImageFormat,
-) -> Result<Option<ContainerPrecheck>, GlosoError> {
+) -> Result<Option<ContainerPrecheck>, LumisError> {
     if bytes.len() as u64 > MAX_INPUT_BYTES {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "input file exceeds the {MAX_INPUT_BYTES}-byte limit: {}",
             input.display()
         )));
@@ -72,7 +72,7 @@ pub(crate) fn validate_input_bytes(
 
     let precheck = precheck_container_metadata(bytes, format)?;
     if format == ImageFormat::Avif && precheck.is_none() {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "AVIF input lacks verifiable container dimensions before decoding: {}",
             input.display()
         )));
@@ -85,19 +85,19 @@ pub(crate) fn validate_input_bytes(
             match format {
                 ImageFormat::Gif => {}
                 ImageFormat::Png => {
-                    return Err(GlosoError::UnsupportedFormat(format!(
+                    return Err(LumisError::UnsupportedFormat(format!(
                         "animated PNG (APNG) input is unsupported: {}",
                         input.display()
                     )));
                 }
                 ImageFormat::WebP => {
-                    return Err(GlosoError::UnsupportedFormat(format!(
+                    return Err(LumisError::UnsupportedFormat(format!(
                         "animated WebP input is unsupported: {}",
                         input.display()
                     )));
                 }
                 _ => {
-                    return Err(GlosoError::UnsupportedFormat(format!(
+                    return Err(LumisError::UnsupportedFormat(format!(
                         "animated image input is unsupported: {}",
                         input.display()
                     )));
@@ -110,7 +110,7 @@ pub(crate) fn validate_input_bytes(
 }
 
 #[cfg(test)]
-pub(crate) fn detect_format(path: &Path) -> Result<ImageFormat, GlosoError> {
+pub(crate) fn detect_format(path: &Path) -> Result<ImageFormat, LumisError> {
     if let Some(format) = detect_format_from_signature(path)? {
         return Ok(format);
     }
@@ -120,7 +120,7 @@ pub(crate) fn detect_format(path: &Path) -> Result<ImageFormat, GlosoError> {
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
         .ok_or_else(|| {
-            GlosoError::UnsupportedFormat(format!("missing file extension for {}", path.display()))
+            LumisError::UnsupportedFormat(format!("missing file extension for {}", path.display()))
         })?;
 
     detect_format_from_extension(&extension)
@@ -129,7 +129,7 @@ pub(crate) fn detect_format(path: &Path) -> Result<ImageFormat, GlosoError> {
 pub(crate) fn detect_format_from_bytes_or_path(
     bytes: &[u8],
     path: &Path,
-) -> Result<ImageFormat, GlosoError> {
+) -> Result<ImageFormat, LumisError> {
     if let Some(format) = detect_format_from_header(bytes) {
         return Ok(format);
     }
@@ -139,14 +139,14 @@ pub(crate) fn detect_format_from_bytes_or_path(
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
         .ok_or_else(|| {
-            GlosoError::UnsupportedFormat(format!("missing file extension for {}", path.display()))
+            LumisError::UnsupportedFormat(format!("missing file extension for {}", path.display()))
         })?;
 
     detect_format_from_extension(&extension)
 }
 
 #[cfg(test)]
-pub(crate) fn detect_format_from_signature(path: &Path) -> Result<Option<ImageFormat>, GlosoError> {
+pub(crate) fn detect_format_from_signature(path: &Path) -> Result<Option<ImageFormat>, LumisError> {
     const SIGNATURE_READ_SIZE: usize = 32;
 
     let mut file = fs::File::open(path)?;
@@ -175,15 +175,15 @@ pub(crate) fn detect_format_from_header(header: &[u8]) -> Option<ImageFormat> {
     None
 }
 
-pub(crate) fn detect_format_from_extension(extension: &str) -> Result<ImageFormat, GlosoError> {
+pub(crate) fn detect_format_from_extension(extension: &str) -> Result<ImageFormat, LumisError> {
     match extension {
         "png" => Ok(ImageFormat::Png),
         "jpg" | "jpeg" | "jpe" | "jfif" => Ok(ImageFormat::Jpeg),
         "gif" => Ok(ImageFormat::Gif),
         "webp" => Ok(ImageFormat::WebP),
         "avif" => Ok(ImageFormat::Avif),
-        _ => Err(GlosoError::UnsupportedFormat(format!(
-            "Gloso currently supports png, jpeg, gif, webp, and avif inputs, got .{extension}"
+        _ => Err(LumisError::UnsupportedFormat(format!(
+            "Lumis supports png, jpeg, gif, webp, and avif inputs, got .{extension}"
         ))),
     }
 }
@@ -205,13 +205,13 @@ pub(crate) fn resolve_target_format(
     detected: ImageFormat,
     output: &Path,
     has_alpha: bool,
-) -> Result<ImageFormat, GlosoError> {
+) -> Result<ImageFormat, LumisError> {
     if let Some(format) = requested {
         if supports_output_format(format) {
             return Ok(format);
         }
 
-        return Err(GlosoError::UnsupportedFormat(format!(
+        return Err(LumisError::UnsupportedFormat(format!(
             "{} output is currently unsupported",
             image_format_label(format)
         )));

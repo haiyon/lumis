@@ -1,27 +1,29 @@
 # Lumis
 
-Standalone Rust media optimization engine (`lumis_image`) and command-line tool (`lumis`), with UniFFI bindings and Apple XCFramework packaging.
+Cross-platform Rust media processing engine (`lumis_image`) and command-line tool (`lumis`), with UniFFI bindings for Swift, Kotlin, and Python.
 
 ## Workspace Layout
 
-- `image/` (`lumis_image`): Still-image (JPEG, PNG, WebP, AVIF), GIF, and SVG optimization, perceptual fingerprinting, and UniFFI bindings export.
-- `cli/` (`lumis`): Scriptable CLI for image analysis, batch compression, SVG minification, perceptual fingerprinting, asset deduplication, and extension validation.
+- `image/` (`lumis_image`): Core engine for JPEG, PNG, WebP, AVIF, GIF, and SVG optimization, format probing, perceptual fingerprinting, dominant palette extraction, and UniFFI bindings.
+- `cli/` (`lumis`): Cross-platform CLI for inspection, single and batch compression, SVG optimization, perceptual similarity search, and duplicate detection.
 - `scripts/`:
-  - `install_cli.sh`: Build and install `lumis` into local user binary directories.
-  - `release_cli.sh`: Build, package, verify, and optionally publish macOS CLI archives (`arm64`, `x86_64`, `universal`) with SHA-256 checksums.
-  - `build_xcframework.sh`: Build `LumisImageFFI.xcframework` and `Dav1dFFI.xcframework` and publish validated Swift UniFFI bindings to a consumer Swift package (default: `../gloso/gloso/Lumis`, or `--package-dir <path>`).
-  - `validate_uniffi_bindings.sh`: Verify generated UniFFI Swift contract version, checksums, and cancellation handling against the compiled Rust library.
+  - `install_cli.sh`: Build and install `lumis` on macOS and Linux.
+  - `release_cli.sh`: Build, archive, verify, and optionally publish CLI release artifacts with SHA-256 checksums.
+  - `build_xcframework.sh`: Build Apple `LumisImageFFI.xcframework` and `Dav1dFFI.xcframework` with validated Swift UniFFI bindings.
+  - `validate_uniffi_bindings.sh`: Verify generated Swift UniFFI contract version, checksums, and cancellation handling.
 
-## CLI Usage
+## Quick Start
 
 ```bash
-cargo run -p lumis -- analyze path/to/image.png
-cargo run -p lumis -- compress path/to/image.png --output out.webp --format webp --quality 82 --effort balanced --max-dimension 2560
-cargo run -p lumis -- svg icon.svg --output icon.min.svg --precision 2
-cargo run -p lumis -- fingerprint path/to/asset.png --json
-cargo run -p lumis -- dedupe path/to/library --threshold 5
-cargo run -p lumis -- ext validate path/to/extensions
+cargo run -p lumis -- info
+cargo run -p lumis -- inspect photo.png --palette 5
+cargo run -p lumis -- compress photo.png --format webp --quality 82
+cargo run -p lumis -- batch ./assets/*.png --output-dir ./out --format avif --dry-run
+cargo run -p lumis -- svg icon.svg --in-place --precision 2
+cargo run -p lumis -- dedupe ./library --threshold 5 --json
 ```
+
+See `cli/README.md` for full command documentation and `image/README.md` for engine capabilities and multi-language UniFFI binding generation.
 
 ## Local Installation
 
@@ -29,31 +31,23 @@ cargo run -p lumis -- ext validate path/to/extensions
 ./scripts/install_cli.sh
 ```
 
-Pass `--local-only` to install strictly to `~/.local/bin/lumis`, or `--debug` to install a debug build.
-
-## Apple XCFramework & UniFFI Bindings
-
-Build universal macOS `LumisImageFFI.xcframework` + `Dav1dFFI.xcframework` and update Swift bindings:
-
-```bash
-./scripts/build_xcframework.sh --package-dir ../gloso/gloso/Lumis
-```
-
-Pass `--include-ios` to include `aarch64-apple-ios` and `aarch64-apple-ios-sim` slices.
+Installs to `${PREFIX:-$HOME/.local}/bin/lumis`. Pass `--prefix <dir>` to customize the prefix, `--copy-to <dir>` to mirror the binary into additional directories, or `--debug` for a debug build.
 
 ## Release Packaging
 
-Package macOS CLI release archives locally:
-
 ```bash
-./scripts/release_cli.sh --arch all
+./scripts/release_cli.sh --out-dir dist/cli
 ```
 
-Publish a tagged GitHub Release to `haiyon/lumis`:
+On macOS, `--arch all` packages `darwin-arm64`, `darwin-x86_64`, and `darwin-universal` archives. On Linux, `--arch host` packages the host architecture (`linux-x86_64` or `linux-arm64`). Multi-platform releases (macOS, Linux, and Windows) are built and published via `.github/workflows/release.yml`.
+
+## Apple XCFramework Packaging
 
 ```bash
-./scripts/release_cli.sh --arch all --upload
+./scripts/build_xcframework.sh --package-dir /path/to/SwiftPackage
 ```
+
+Defaults to `${LUMIS_SWIFT_PACKAGE_DIR:-dist/LumisImage}`. Pass `--include-ios` to include iOS device and simulator slices.
 
 ## Validation
 

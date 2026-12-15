@@ -1,52 +1,43 @@
 # lumis_image
 
-`lumis_image` is the shared image optimization engine used by both the CLI and the macOS app.
+Cross-platform Rust media optimization, SVG minification, perceptual fingerprinting, color palette extraction, and visual similarity engine with UniFFI bindings for Swift, Kotlin, and Python.
 
-## API
+## Public API (`Optimizer`)
 
-| Method | Description |
+| Method | Purpose |
 | --- | --- |
-| `Optimizer::analyze(input_path)` | Inspect a supported image and return format, dimensions, alpha, and file size. |
-| `Optimizer::compress(input_path, output_path, options)` | Decode, preprocess, encode, and write optimized output with atomic replacement. |
+| `capabilities()` | Return engine version, supported formats, and safety limits (`EngineCapabilities`). |
+| `analyze(input_path)` | Detect format, dimensions, alpha channel, and byte size. |
+| `analyze_and_fingerprint(input_path)` | Single-pass metadata, SHA-256, 64-bit dHash, and dominant color inspection. |
+| `sha256_file(input_path)` | Streaming SHA-256 hash for any regular file within size limits. |
+| `compress(input_path, output_path, options)` | Decode, resize, strip/preserve metadata, encode, and atomically write optimized output. |
+| `optimize_svg(input_path, output_path, precision, prefer_smaller_output)` | Minify SVG documents while preserving `<text>`, `<style>`, `<script>`, and `CDATA`. |
+| `fingerprint(input_path)` | Compute SHA-256 for any asset plus perceptual dHash and dominant color for images. |
+| `hamming_distance(hash_a, hash_b)` | Compute Hamming distance between two 64-bit hex dHash strings. |
+| `extract_palette(input_path, max_colors)` | Extract perceptually distinct `#RRGGBB` swatches with coverage ratios. |
+| `compare_similarity(a, b)` | Score visual similarity combining dHash distance, dominant color proximity, and aspect ratio. |
 
 ## Supported Formats
 
-| Format | Codec | Role |
+| Format | Codec | Capabilities |
 | --- | --- | --- |
-| PNG | `oxipng` / `image` | Same-format optimization or transcoding target |
-| JPEG | `mozjpeg` | Lossy encoding with progressive and optimize-scan controls |
-| GIF | `image` | Static input-only decode |
-| WebP | `webp` | Lossy encoding with quality control |
-| AVIF | `ravif` | Lossy encoding with alpha-quality and speed mapping |
+| PNG | `oxipng` / `image` | Lossless optimization, optional palette quantization + dithering (`lossy_png`), transcoding |
+| JPEG | `mozjpeg` | Progressive/optimized encoding, EXIF/GPS selective stripping, ICC preservation |
+| GIF | `image` | Static and animated GIF decode/encode with frame preservation and resizing |
+| WebP | `webp` | Lossy encoding with quality, EXIF, and ICC embedding |
+| AVIF | `ravif` / `dav1d` | Lossy encoding with alpha quality, effort-tiered speed, EXIF, and ICC embedding |
+| SVG | Built-in optimizer | Metadata/comment removal, color shortening, coordinate precision trimming |
 
-## Compression Options
+## Safety & Portability Guarantees
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `quality` | `u8` | Codec quality target in the range `1...100` |
-| `format` | `Option<ImageFormat>` | Explicit output format, or keep the source format when supported |
-| `prefer_smaller_output` | `bool` | Preserve original bytes when same-format output becomes larger |
-| `max_dimension` | `Option<u32>` | Long-edge resize limit using Lanczos3 |
-| `effort` | `CompressionEffort` | Fast, balanced, or best codec tuning |
-| `strip_metadata` | `bool` | Strip non-display metadata where supported |
-| `strip_exif` | `bool` | Remove EXIF metadata when the format path can safely rewrite it |
-| `strip_gps` | `bool` | Remove GPS EXIF tags while preserving other EXIF fields when possible |
-| `preserve_icc` | `bool` | Preserve the source ICC profile when supported |
+- **Bounded resources**: Enforces maximum input size (`512 MiB`), image dimensions (`65,535×65,535`, WebP `16,383`), total pixels (`256M`), and decoded working set (`1 GiB`) before decoding.
+- **Atomic output**: Writes through a same-directory staged temporary file and replaces the target atomically on Unix and via rollback-safe swap on Windows.
+- **Structured errors**: All fallible calls return `LumisError` (`Io`, `InvalidInput`, `UnsupportedFormat`, `Compression`).
+- **Ergonomic defaults**: `CompressionOptions::default()` provides production defaults (`quality: 82`, `effort: Balanced`, `prefer_smaller_output: true`, `strip_metadata: true`).
 
-## Behavioral Guarantees
-
-- Input validation happens before any output write begins.
-- Output is written through a staged temporary file and atomically replaces the destination only after success.
-- `prefer_smaller_output` preserves original bytes when resize did not alter dimensions and the same-format result is larger.
-- Static GIF and WebP inputs are supported; animated GIF and WebP inputs are rejected.
-- JPEG output flattens alpha to white.
-- Errors are returned as structured `GlosoError` values for both CLI and UniFFI consumers.
-
-## Development
-
-Run from the Rust workspace root:
+## Validation
 
 ```bash
-cargo test -p lumis_image
 cargo clippy -p lumis_image --all-targets -- -D warnings
+cargo test -p lumis_image --locked
 ```

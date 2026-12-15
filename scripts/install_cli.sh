@@ -2,37 +2,40 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LOCAL_BIN_DIR="${HOME}/.local/bin"
-DOT_GLOSO_BIN_DIR="${HOME}/.gloso/bin"
-APP_SUPPORT_BIN_DIR="${HOME}/Library/Application Support/Gloso/bin"
+PREFIX_DIR="${PREFIX:-${HOME}/.local}"
 BUILD_PROFILE="release"
-LOCAL_ONLY=0
+COPY_DIRS=()
 
 usage() {
   cat <<'EOF'
-Usage: scripts/install_cli.sh [--debug] [--local-only]
+Usage: scripts/install_cli.sh [options]
 
-Builds the `lumis` CLI binary and installs it into `~/.local/bin/lumis`
-(and Gloso runtime staging paths unless `--local-only` is passed).
+Builds the `lumis` CLI binary and installs it into `<prefix>/bin/lumis`
+(default: `${PREFIX:-$HOME/.local}/bin/lumis`).
 
 Options:
-  --debug       Build and install the debug binary instead of release.
-  --local-only  Install strictly into `~/.local/bin/lumis`.
-  --help        Show this help text.
+  --prefix <dir>    Installation prefix directory (default: $PREFIX or ~/.local).
+  --copy-to <dir>   Additional binary directory to copy `lumis` into (repeatable).
+  --debug           Build and install the debug binary instead of release.
+  -h, --help        Show this help text.
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --prefix)
+      PREFIX_DIR="${2:-}"
+      shift 2
+      ;;
+    --copy-to)
+      COPY_DIRS+=("${2:-}")
+      shift 2
+      ;;
     --debug)
       BUILD_PROFILE="debug"
       shift
       ;;
-    --local-only)
-      LOCAL_ONLY=1
-      shift
-      ;;
-    --help|-h)
+    -h|--help)
       usage
       exit 0
       ;;
@@ -44,15 +47,24 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
-export PATH="/opt/homebrew/bin:${HOME}/.cargo/bin:${PATH}"
+if [[ -z "$PREFIX_DIR" ]]; then
+  printf 'Error: --prefix requires a non-empty path\n' >&2
+  exit 1
+fi
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+  export PATH="/opt/homebrew/bin:${HOME}/.cargo/bin:${PATH}"
+else
+  export PATH="${HOME}/.cargo/bin:${PATH}"
+fi
 
 printf 'Building lumis CLI (%s)...\n' "$BUILD_PROFILE"
 if [[ "$BUILD_PROFILE" == "release" ]]; then
-  (cd "$ROOT_DIR" && cargo build --release -p lumis)
+  (cd "$ROOT_DIR" && cargo build --release --locked -p lumis)
   SOURCE_BIN="$ROOT_DIR/target/release/lumis"
 else
-  (cd "$ROOT_DIR" && cargo build -p lumis)
+  (cd "$ROOT_DIR" && cargo build --locked -p lumis)
   SOURCE_BIN="$ROOT_DIR/target/debug/lumis"
 fi
 
@@ -61,28 +73,32 @@ if [[ ! -x "$SOURCE_BIN" ]]; then
   exit 1
 fi
 
-mkdir -p "$LOCAL_BIN_DIR"
-install -m 0755 "$SOURCE_BIN" "$LOCAL_BIN_DIR/lumis"
-"$LOCAL_BIN_DIR/lumis" --help >/dev/null
+PRIMARY_BIN_DIR="${PREFIX_DIR%/}/bin"
+mkdir -p "$PRIMARY_BIN_DIR"
+install -m 0755 "$SOURCE_BIN" "$PRIMARY_BIN_DIR/lumis"
+"$PRIMARY_BIN_DIR/lumis" --version >/dev/null
 
-if [[ "$LOCAL_ONLY" -eq 0 ]]; then
-  mkdir -p "$DOT_GLOSO_BIN_DIR" "$APP_SUPPORT_BIN_DIR"
-  install -m 0755 "$SOURCE_BIN" "$DOT_GLOSO_BIN_DIR/lumis"
-  install -m 0755 "$SOURCE_BIN" "$APP_SUPPORT_BIN_DIR/lumis"
-  "$DOT_GLOSO_BIN_DIR/lumis" --help >/dev/null
-fi
+INSTALLED_PATHS=("$PRIMARY_BIN_DIR/lumis")
+for extra_dir in "${COPY_DIRS[@]}"; do
+  if [[ -z "$extra_dir" ]]; then
+    continue
+  fi
+  mkdir -p "$extra_dir"
+  install -m 0755 "$SOURCE_BIN" "${extra_dir%/}/lumis"
+  "${extra_dir%/}/lumis" --version >/dev/null
+  INSTALLED_PATHS+=("${extra_dir%/}/lumis")
+done
 
 printf 'Installed lumis CLI:\n'
-printf '  - %s\n' "$LOCAL_BIN_DIR/lumis"
-if [[ "$LOCAL_ONLY" -eq 0 ]]; then
-  printf '  - %s\n' "$DOT_GLOSO_BIN_DIR/lumis"
-fi
+for installed in "${INSTALLED_PATHS[@]}"; do
+  printf '  - %s\n' "$installed"
+done
 
 case ":${PATH}:" in
-  *":${LOCAL_BIN_DIR}:"*)
+  *":${PRIMARY_BIN_DIR}:"*)
     ;;
   *)
-    printf 'Tip: add ~/.local/bin to your shell PATH:\n'
-    printf '  export PATH="$HOME/.local/bin:$PATH"\n'
+    printf 'Tip: add %s to your shell PATH:\n' "$PRIMARY_BIN_DIR"
+    printf '  export PATH="%s:$PATH"\n' "$PRIMARY_BIN_DIR"
     ;;
 esac

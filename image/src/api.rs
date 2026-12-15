@@ -2,13 +2,16 @@ use std::path::Path;
 
 use crate::fingerprint::{dhash_hamming_distance, fingerprint_file};
 use crate::input::analyze_input;
+use crate::limits::{
+    MAX_IMAGE_HEIGHT, MAX_IMAGE_PIXELS, MAX_IMAGE_WIDTH, MAX_INPUT_BYTES, MAX_WEBP_DIMENSION,
+};
 use crate::palette::extract_palette_file;
 use crate::pipeline::compress_image;
 use crate::similarity::compare_fingerprints;
 use crate::svg::optimize_svg_file;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
-pub enum GlosoError {
+pub enum LumisError {
     #[error("IO error: {0}")]
     Io(String),
     #[error("Invalid input: {0}")]
@@ -19,7 +22,7 @@ pub enum GlosoError {
     Compression(String),
 }
 
-impl From<std::io::Error> for GlosoError {
+impl From<std::io::Error> for LumisError {
     fn from(err: std::io::Error) -> Self {
         Self::Io(err.to_string())
     }
@@ -54,6 +57,35 @@ pub struct CompressionOptions {
     pub preserve_icc: bool,
     pub compute_metrics: bool,
     pub lossy_png: bool,
+}
+
+impl Default for CompressionOptions {
+    fn default() -> Self {
+        Self {
+            quality: 82,
+            format: None,
+            prefer_smaller_output: true,
+            max_dimension: None,
+            effort: CompressionEffort::Balanced,
+            strip_metadata: true,
+            strip_exif: false,
+            strip_gps: false,
+            preserve_icc: false,
+            compute_metrics: false,
+            lossy_png: false,
+        }
+    }
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct EngineCapabilities {
+    pub version: String,
+    pub supported_formats: Vec<ImageFormat>,
+    pub max_input_bytes: u64,
+    pub max_image_width: u32,
+    pub max_image_height: u32,
+    pub max_image_pixels: u64,
+    pub max_webp_dimension: u32,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
@@ -106,8 +138,7 @@ pub struct AssetFingerprint {
     pub has_alpha: Option<bool>,
 }
 
-/// Combined single-pass image metadata + cryptographic/perceptual fingerprint result.
-/// Avoids reading and decoding the same image file multiple times during import or indexing.
+/// Combined single-pass image metadata and cryptographic/perceptual fingerprint result.
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct ImageInspectionResult {
     pub metadata: ImageMetadata,
@@ -159,18 +190,36 @@ impl Optimizer {
         Self
     }
 
-    pub fn analyze(&self, input_path: String) -> Result<ImageMetadata, GlosoError> {
+    pub fn capabilities(&self) -> EngineCapabilities {
+        EngineCapabilities {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            supported_formats: vec![
+                ImageFormat::Png,
+                ImageFormat::Jpeg,
+                ImageFormat::Gif,
+                ImageFormat::WebP,
+                ImageFormat::Avif,
+            ],
+            max_input_bytes: MAX_INPUT_BYTES,
+            max_image_width: MAX_IMAGE_WIDTH,
+            max_image_height: MAX_IMAGE_HEIGHT,
+            max_image_pixels: MAX_IMAGE_PIXELS,
+            max_webp_dimension: MAX_WEBP_DIMENSION,
+        }
+    }
+
+    pub fn analyze(&self, input_path: String) -> Result<ImageMetadata, LumisError> {
         analyze_input(Path::new(&input_path))
     }
 
     pub fn analyze_and_fingerprint(
         &self,
         input_path: String,
-    ) -> Result<ImageInspectionResult, GlosoError> {
+    ) -> Result<ImageInspectionResult, LumisError> {
         crate::fingerprint::analyze_and_fingerprint_file(input_path)
     }
 
-    pub fn sha256_file(&self, input_path: String) -> Result<String, GlosoError> {
+    pub fn sha256_file(&self, input_path: String) -> Result<String, LumisError> {
         crate::fingerprint::sha256_validated_file(Path::new(&input_path))
     }
 
@@ -179,7 +228,7 @@ impl Optimizer {
         input_path: String,
         output_path: String,
         options: CompressionOptions,
-    ) -> Result<CompressionResult, GlosoError> {
+    ) -> Result<CompressionResult, LumisError> {
         compress_image(input_path, output_path, options)
     }
 
@@ -189,15 +238,15 @@ impl Optimizer {
         output_path: String,
         precision: Option<u8>,
         prefer_smaller_output: bool,
-    ) -> Result<SvgOptimizationResult, GlosoError> {
+    ) -> Result<SvgOptimizationResult, LumisError> {
         optimize_svg_file(input_path, output_path, precision, prefer_smaller_output)
     }
 
-    pub fn fingerprint(&self, input_path: String) -> Result<AssetFingerprint, GlosoError> {
+    pub fn fingerprint(&self, input_path: String) -> Result<AssetFingerprint, LumisError> {
         fingerprint_file(input_path)
     }
 
-    pub fn hamming_distance(&self, hash_a: String, hash_b: String) -> Result<u32, GlosoError> {
+    pub fn hamming_distance(&self, hash_a: String, hash_b: String) -> Result<u32, LumisError> {
         dhash_hamming_distance(&hash_a, &hash_b)
     }
 
@@ -205,7 +254,7 @@ impl Optimizer {
         &self,
         input_path: String,
         max_colors: Option<u32>,
-    ) -> Result<ColorPaletteResult, GlosoError> {
+    ) -> Result<ColorPaletteResult, LumisError> {
         extract_palette_file(input_path, max_colors.unwrap_or(6))
     }
 

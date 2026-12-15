@@ -8,7 +8,7 @@ use super::fixtures::{
     write_oversized_avif_header, write_sample_animated_gif, write_sample_animated_webp,
     write_sample_jpeg, write_sample_png, write_sample_static_gif, write_sample_static_webp,
 };
-use crate::api::{GlosoError, ImageFormat, Optimizer};
+use crate::api::{ImageFormat, LumisError, Optimizer};
 use crate::formats::{detect_format, resolve_target_format};
 use crate::limits::MAX_IMAGE_WIDTH;
 use crate::output::{replace_file, staged_output_path, StagedOutput};
@@ -142,7 +142,7 @@ fn test_rejects_animated_gif_input() {
         .unwrap_err();
 
     assert!(
-        matches!(error, GlosoError::UnsupportedFormat(message) if message.contains("animated GIF"))
+        matches!(error, LumisError::UnsupportedFormat(message) if message.contains("animated GIF"))
     );
     assert!(!output.exists());
 }
@@ -162,7 +162,7 @@ fn test_rejects_animated_png_apng_input() {
         )
         .unwrap_err();
 
-    assert!(matches!(error, GlosoError::UnsupportedFormat(message) if message.contains("APNG")));
+    assert!(matches!(error, LumisError::UnsupportedFormat(message) if message.contains("APNG")));
     assert!(!output.exists());
 }
 
@@ -182,7 +182,7 @@ fn test_rejects_animated_webp_input() {
         .unwrap_err();
 
     assert!(
-        matches!(error, GlosoError::UnsupportedFormat(message) if message.contains("animated WebP"))
+        matches!(error, LumisError::UnsupportedFormat(message) if message.contains("animated WebP"))
     );
     assert!(!output.exists());
 }
@@ -198,7 +198,7 @@ fn test_rejects_oversized_avif_ispe_before_decode() {
         .unwrap_err();
 
     assert!(
-        matches!(&error, GlosoError::InvalidInput(message) if message.contains("limit")),
+        matches!(&error, LumisError::InvalidInput(message) if message.contains("limit")),
         "unexpected error: {error:?}"
     );
 }
@@ -214,7 +214,7 @@ fn test_rejects_lying_ispe_when_av1_sequence_header_exceeds_limits() {
         .unwrap_err();
 
     assert!(
-        matches!(&error, GlosoError::InvalidInput(message) if message.contains("limit")),
+        matches!(&error, LumisError::InvalidInput(message) if message.contains("limit")),
         "unexpected error: {error:?}"
     );
 
@@ -225,7 +225,7 @@ fn test_rejects_lying_ispe_when_av1_sequence_header_exceeds_limits() {
         .analyze(missing_ispe.display().to_string())
         .unwrap_err();
 
-    assert!(matches!(missing_err, GlosoError::InvalidInput(_)));
+    assert!(matches!(missing_err, LumisError::InvalidInput(_)));
 }
 
 #[test]

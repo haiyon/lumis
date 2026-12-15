@@ -5,7 +5,7 @@ use super::fixtures::{
     sample_options, write_sample_grayscale_png, write_sample_jpeg,
     write_sample_jpeg_with_exif_and_orientation, write_sample_png,
 };
-use crate::api::{CompressionOptions, GlosoError, ImageFormat, Optimizer};
+use crate::api::{CompressionOptions, ImageFormat, LumisError, Optimizer};
 use crate::metrics::compute_quality_metrics_from_images;
 use crate::pipeline::should_keep_original;
 
@@ -94,7 +94,7 @@ fn test_quality_validation() {
         )
         .unwrap_err();
 
-    assert!(matches!(error, GlosoError::InvalidInput(_)));
+    assert!(matches!(error, LumisError::InvalidInput(_)));
 }
 
 #[test]

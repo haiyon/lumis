@@ -6,14 +6,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CORE_MANIFEST="$PROJECT_ROOT/image/Cargo.toml"
 TARGET_DIR="$PROJECT_ROOT/target"
 
-DEFAULT_SIBLING_PACKAGE="$PROJECT_ROOT/../gloso/gloso/Lumis"
-if [[ -n "${LUMIS_SWIFT_PACKAGE_DIR:-}" ]]; then
-  PACKAGE_DIR="$LUMIS_SWIFT_PACKAGE_DIR"
-elif [[ -d "$DEFAULT_SIBLING_PACKAGE" ]]; then
-  PACKAGE_DIR="$DEFAULT_SIBLING_PACKAGE"
-else
-  PACKAGE_DIR="$PROJECT_ROOT/dist/LumisImage"
-fi
+PACKAGE_DIR="${LUMIS_SWIFT_PACKAGE_DIR:-$PROJECT_ROOT/dist/LumisImage}"
 
 RUST_TARGETS=(
   "aarch64-apple-darwin"
@@ -40,7 +33,7 @@ Swift UniFFI bindings into the target Swift package directory.
 
 Options:
   --package-dir <path>           Destination Swift package directory
-                                 (default: $LUMIS_SWIFT_PACKAGE_DIR, ../gloso/gloso/Lumis if present, else dist/LumisImage)
+                                 (default: $LUMIS_SWIFT_PACKAGE_DIR or dist/LumisImage)
   --include-ios                  Include aarch64-apple-ios and aarch64-apple-ios-sim slices
   --sanitize-generated-bindings  Sanitize existing generated bindings in --package-dir and exit
   -h, --help                     Show this help message

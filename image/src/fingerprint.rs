@@ -5,21 +5,21 @@ use std::path::Path;
 use image::imageops::FilterType;
 use image::{metadata::Orientation, DynamicImage, GenericImageView};
 
-use crate::api::{AssetFingerprint, GlosoError, ImageInspectionResult};
+use crate::api::{AssetFingerprint, ImageInspectionResult, LumisError};
 use crate::formats::{
     detect_format_from_bytes_or_path, read_bounded_input_bytes, validate_input_path,
 };
 use crate::input::inspect_bytes_loaded;
 use crate::limits::MAX_INPUT_BYTES;
 
-pub(crate) fn sha256_validated_file(path: &Path) -> Result<String, GlosoError> {
+pub(crate) fn sha256_validated_file(path: &Path) -> Result<String, LumisError> {
     validate_input_path(path)?;
     sha256_file_hex(path)
 }
 
 pub(crate) fn analyze_and_fingerprint_file(
     input_path: String,
-) -> Result<ImageInspectionResult, GlosoError> {
+) -> Result<ImageInspectionResult, LumisError> {
     let path = Path::new(&input_path);
     validate_input_path(path)?;
 
@@ -44,7 +44,7 @@ pub(crate) fn analyze_and_fingerprint_file(
     })
 }
 
-pub(crate) fn fingerprint_file(input_path: String) -> Result<AssetFingerprint, GlosoError> {
+pub(crate) fn fingerprint_file(input_path: String) -> Result<AssetFingerprint, LumisError> {
     let path = Path::new(&input_path);
     validate_input_path(path)?;
 
@@ -93,21 +93,21 @@ pub(crate) fn fingerprint_file(input_path: String) -> Result<AssetFingerprint, G
     })
 }
 
-pub(crate) fn dhash_hamming_distance(hash_a: &str, hash_b: &str) -> Result<u32, GlosoError> {
+pub(crate) fn dhash_hamming_distance(hash_a: &str, hash_b: &str) -> Result<u32, LumisError> {
     let a = parse_dhash_hex(hash_a)?;
     let b = parse_dhash_hex(hash_b)?;
     Ok((a ^ b).count_ones())
 }
 
-fn parse_dhash_hex(value: &str) -> Result<u64, GlosoError> {
+fn parse_dhash_hex(value: &str) -> Result<u64, LumisError> {
     let trimmed = value.trim();
     if trimmed.len() != 16 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "dHash must be a 16-character hexadecimal string, got '{trimmed}'"
         )));
     }
     u64::from_str_radix(trimmed, 16)
-        .map_err(|error| GlosoError::InvalidInput(format!("invalid dHash '{trimmed}': {error}")))
+        .map_err(|error| LumisError::InvalidInput(format!("invalid dHash '{trimmed}': {error}")))
 }
 
 pub(crate) fn compute_dhash_hex(image: &DynamicImage) -> String {
@@ -166,7 +166,7 @@ pub(crate) fn compute_dominant_color_hex(image: &DynamicImage) -> Option<String>
     Some(format!("#{r:02X}{g:02X}{b:02X}"))
 }
 
-pub(crate) fn sha256_file_hex(path: &Path) -> Result<String, GlosoError> {
+pub(crate) fn sha256_file_hex(path: &Path) -> Result<String, LumisError> {
     let file = fs::File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();

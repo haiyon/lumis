@@ -5,7 +5,7 @@ use image::{metadata::Orientation, DynamicImage, GenericImageView};
 use img_parts::{png::Png, Bytes, ImageEXIF, ImageICC};
 use oxipng::{Options, StripChunks};
 
-use crate::api::{CompressionEffort, GlosoError, ImageFormat};
+use crate::api::{CompressionEffort, ImageFormat, LumisError};
 use crate::limits::validate_image_dimensions;
 use crate::metadata::{encode_exif_for_target, png_chunk_payload, prepare_exif_for_output};
 use crate::output::write_staged_bytes;
@@ -19,7 +19,7 @@ pub(crate) fn compress_png_file(
     strip_exif: bool,
     strip_gps: bool,
     preserve_icc: bool,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     let mut options = match effort {
         CompressionEffort::Fast => Options::from_preset(1),
         CompressionEffort::Balanced => Options::from_preset(3),
@@ -33,7 +33,7 @@ pub(crate) fn compress_png_file(
     };
 
     let mut out = oxipng::optimize_from_memory(input_bytes, &options)
-        .map_err(|error| GlosoError::Compression(error.to_string()))?;
+        .map_err(|error| LumisError::Compression(error.to_string()))?;
 
     let should_remove_icc = strip_metadata || !preserve_icc;
     let should_modify_exif = strip_metadata || strip_exif || strip_gps;
@@ -41,7 +41,7 @@ pub(crate) fn compress_png_file(
     let needs_exif_update = should_modify_exif && png_chunk_payload(&out, b"eXIf").is_some();
     if needs_icc_strip || needs_exif_update {
         let mut png_img = Png::from_bytes(Bytes::from(out)).map_err(|error| {
-            GlosoError::Compression(format!("failed to parse optimized PNG metadata: {error}"))
+            LumisError::Compression(format!("failed to parse optimized PNG metadata: {error}"))
         })?;
 
         if needs_icc_strip {
@@ -67,7 +67,7 @@ pub(crate) fn compress_png_file(
             .encoder()
             .write_to(&mut rewritten)
             .map_err(|error| {
-                GlosoError::Compression(format!(
+                LumisError::Compression(format!(
                     "failed to rewrite optimized PNG metadata: {error}"
                 ))
             })?;
@@ -83,7 +83,7 @@ pub(crate) fn compress_png_image(
     exif: Option<&[u8]>,
     output: &Path,
     effort: CompressionEffort,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     let (width, height) = image.dimensions();
     validate_image_dimensions("PNG encoding", width, height)?;
 
@@ -106,7 +106,7 @@ pub(crate) fn compress_png_image(
     };
 
     let mut raw_image = oxipng::RawImage::new(width, height, color_type, bit_depth, raw_data)
-        .map_err(|e| GlosoError::Compression(format!("PNG raw image creation failed: {e}")))?;
+        .map_err(|e| LumisError::Compression(format!("PNG raw image creation failed: {e}")))?;
 
     if let Some(icc_data) = icc {
         raw_image.add_icc_profile(icc_data);
@@ -121,16 +121,16 @@ pub(crate) fn compress_png_image(
 
     let mut optimized_png = raw_image
         .create_optimized_png(&options)
-        .map_err(|e| GlosoError::Compression(format!("PNG optimization failed: {e}")))?;
+        .map_err(|e| LumisError::Compression(format!("PNG optimization failed: {e}")))?;
 
     if let Some(exif_data) = exif {
         let mut png_img = Png::from_bytes(Bytes::from(optimized_png)).map_err(|error| {
-            GlosoError::Compression(format!("failed to parse encoded PNG metadata: {error}"))
+            LumisError::Compression(format!("failed to parse encoded PNG metadata: {error}"))
         })?;
         png_img.set_exif(Some(Bytes::copy_from_slice(exif_data)));
         let mut out = Vec::new();
         png_img.encoder().write_to(&mut out).map_err(|error| {
-            GlosoError::Compression(format!("failed to write encoded PNG metadata: {error}"))
+            LumisError::Compression(format!("failed to write encoded PNG metadata: {error}"))
         })?;
         optimized_png = out;
     }
@@ -145,7 +145,7 @@ pub(crate) fn compress_png_lossy(
     output: &Path,
     quality: u8,
     effort: CompressionEffort,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     let (width, height) = image.dimensions();
     validate_image_dimensions("lossy PNG encoding", width, height)?;
 
@@ -165,7 +165,7 @@ fn target_palette_size(quality: u8) -> usize {
 fn quantize_image_median_cut(
     image: &DynamicImage,
     max_colors: usize,
-) -> Result<DynamicImage, GlosoError> {
+) -> Result<DynamicImage, LumisError> {
     let has_alpha = image.color().has_alpha();
     if has_alpha {
         let rgba = image.to_rgba8();
@@ -183,7 +183,7 @@ fn quantize_image_median_cut(
 
         let dithered = apply_floyd_steinberg(raw, 4, width as usize, height as usize, &palette);
         let out = image::RgbaImage::from_raw(width, height, dithered).ok_or_else(|| {
-            GlosoError::Compression("quantized RGBA buffer dimensions mismatch".to_string())
+            LumisError::Compression("quantized RGBA buffer dimensions mismatch".to_string())
         })?;
         Ok(DynamicImage::ImageRgba8(out))
     } else {
@@ -209,7 +209,7 @@ fn quantize_image_median_cut(
 
         let dithered = apply_floyd_steinberg(raw, 3, width as usize, height as usize, &palette);
         let out = image::RgbImage::from_raw(width, height, dithered).ok_or_else(|| {
-            GlosoError::Compression("quantized RGB buffer dimensions mismatch".to_string())
+            LumisError::Compression("quantized RGB buffer dimensions mismatch".to_string())
         })?;
         Ok(DynamicImage::ImageRgb8(out))
     }

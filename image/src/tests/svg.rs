@@ -2,7 +2,7 @@ use std::fs;
 
 use tempfile::TempDir;
 
-use crate::api::{GlosoError, Optimizer};
+use crate::api::{LumisError, Optimizer};
 
 #[test]
 fn test_optimize_svg_cleans_metadata_colors_and_precision() {
@@ -67,5 +67,5 @@ fn test_optimize_svg_rejects_non_svg_input() {
         )
         .unwrap_err();
 
-    assert!(matches!(error, GlosoError::InvalidInput(_)));
+    assert!(matches!(error, LumisError::InvalidInput(_)));
 }

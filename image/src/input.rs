@@ -5,7 +5,7 @@ use image::{
     metadata::Orientation, AnimationDecoder, DynamicImage, GenericImageView, ImageDecoder,
 };
 
-use crate::api::{GlosoError, ImageFormat, ImageMetadata};
+use crate::api::{ImageFormat, ImageMetadata, LumisError};
 use crate::formats::{
     detect_format_from_bytes_or_path, read_bounded_input_bytes, validate_input_bytes,
 };
@@ -25,7 +25,7 @@ pub(crate) struct InspectedInput {
     pub is_animated: bool,
 }
 
-pub(crate) fn analyze_input(input: &Path) -> Result<ImageMetadata, GlosoError> {
+pub(crate) fn analyze_input(input: &Path) -> Result<ImageMetadata, LumisError> {
     let bytes = read_bounded_input_bytes(input)?;
     let file_size = bytes.len() as u64;
     let detected_format = detect_format_from_bytes_or_path(&bytes, input)?;
@@ -50,7 +50,7 @@ pub(crate) fn analyze_input(input: &Path) -> Result<ImageMetadata, GlosoError> {
     inspect_bytes(input, bytes, detected_format).map(|inspected| inspected.metadata)
 }
 
-pub(crate) fn inspect_input(input: &Path) -> Result<InspectedInput, GlosoError> {
+pub(crate) fn inspect_input(input: &Path) -> Result<InspectedInput, LumisError> {
     let bytes = read_bounded_input_bytes(input)?;
     let detected_format = detect_format_from_bytes_or_path(&bytes, input)?;
     inspect_bytes(input, bytes, detected_format)
@@ -60,7 +60,7 @@ pub(crate) fn inspect_bytes_loaded(
     input: &Path,
     bytes: Vec<u8>,
     detected_format: ImageFormat,
-) -> Result<InspectedInput, GlosoError> {
+) -> Result<InspectedInput, LumisError> {
     inspect_bytes(input, bytes, detected_format)
 }
 
@@ -68,7 +68,7 @@ fn inspect_bytes(
     input: &Path,
     bytes: Vec<u8>,
     detected_format: ImageFormat,
-) -> Result<InspectedInput, GlosoError> {
+) -> Result<InspectedInput, LumisError> {
     let file_size = bytes.len() as u64;
     let precheck = validate_input_bytes(input, &bytes, detected_format)?;
     let is_animated = precheck.is_some_and(|info| info.is_animated);
@@ -107,7 +107,7 @@ pub(crate) fn load_image_from_bytes(
     input: &Path,
     bytes: &[u8],
     detected_format: ImageFormat,
-) -> Result<(DynamicImage, Option<Vec<u8>>, Orientation), GlosoError> {
+) -> Result<(DynamicImage, Option<Vec<u8>>, Orientation), LumisError> {
     match detected_format {
         ImageFormat::Gif => return decode_gif_from_bytes(input, bytes),
         ImageFormat::WebP => return decode_webp_from_bytes(input, bytes),
@@ -124,7 +124,7 @@ pub(crate) fn load_image_from_bytes(
     let mut image_reader = image::ImageReader::with_format(Cursor::new(bytes), image_format);
     image_reader.limits(decoder_limits());
     let mut decoder = image_reader.into_decoder().map_err(|error| {
-        GlosoError::InvalidInput(format!(
+        LumisError::InvalidInput(format!(
             "decoder rejected {} under configured resource limits: {error}",
             input.display()
         ))
@@ -137,7 +137,7 @@ pub(crate) fn load_image_from_bytes(
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
 
     let image = DynamicImage::from_decoder(decoder).map_err(|error| {
-        GlosoError::Compression(format!("failed to decode {}: {error}", input.display()))
+        LumisError::Compression(format!("failed to decode {}: {error}", input.display()))
     })?;
 
     Ok((image, icc_profile, orientation))
@@ -146,9 +146,9 @@ pub(crate) fn load_image_from_bytes(
 fn decode_gif_from_bytes(
     input: &Path,
     bytes: &[u8],
-) -> Result<(DynamicImage, Option<Vec<u8>>, Orientation), GlosoError> {
+) -> Result<(DynamicImage, Option<Vec<u8>>, Orientation), LumisError> {
     let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(|error| {
-        GlosoError::Compression(format!(
+        LumisError::Compression(format!(
             "failed to create GIF decoder for {}: {error}",
             input.display()
         ))
@@ -162,13 +162,13 @@ fn decode_gif_from_bytes(
         .next()
         .transpose()
         .map_err(|error| {
-            GlosoError::Compression(format!(
+            LumisError::Compression(format!(
                 "failed to decode first GIF frame for {}: {error}",
                 input.display()
             ))
         })?
         .ok_or_else(|| {
-            GlosoError::Compression(format!("GIF contains no frames: {}", input.display()))
+            LumisError::Compression(format!("GIF contains no frames: {}", input.display()))
         })?;
 
     Ok((
@@ -181,10 +181,10 @@ fn decode_gif_from_bytes(
 fn decode_webp_from_bytes(
     input: &Path,
     bytes: &[u8],
-) -> Result<(DynamicImage, Option<Vec<u8>>, Orientation), GlosoError> {
+) -> Result<(DynamicImage, Option<Vec<u8>>, Orientation), LumisError> {
     let mut decoder =
         image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map_err(|error| {
-            GlosoError::Compression(format!(
+            LumisError::Compression(format!(
                 "failed to create WebP decoder for {}: {error}",
                 input.display()
             ))
@@ -194,7 +194,7 @@ fn decode_webp_from_bytes(
     validate_metadata_size("ICC", icc_profile.as_deref(), MAX_ICC_BYTES)?;
 
     if decoder.has_animation() {
-        return Err(GlosoError::UnsupportedFormat(format!(
+        return Err(LumisError::UnsupportedFormat(format!(
             "animated WebP input is unsupported: {}",
             input.display()
         )));
@@ -202,7 +202,7 @@ fn decode_webp_from_bytes(
 
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let image = DynamicImage::from_decoder(decoder).map_err(|error| {
-        GlosoError::Compression(format!("failed to decode {}: {error}", input.display()))
+        LumisError::Compression(format!("failed to decode {}: {error}", input.display()))
     })?;
 
     Ok((image, icc_profile, orientation))

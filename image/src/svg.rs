@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::api::{GlosoError, SvgOptimizationResult};
+use crate::api::{LumisError, SvgOptimizationResult};
 use crate::formats::read_bounded_input_bytes;
 use crate::output::{copy_original_to_output, write_staged_bytes, StagedOutput};
 
@@ -13,7 +13,7 @@ pub(crate) fn optimize_svg_file(
     output_path: String,
     precision: Option<u8>,
     prefer_smaller_output: bool,
-) -> Result<SvgOptimizationResult, GlosoError> {
+) -> Result<SvgOptimizationResult, LumisError> {
     let input = Path::new(&input_path);
     let output = Path::new(&output_path);
 
@@ -21,7 +21,7 @@ pub(crate) fn optimize_svg_file(
     let original_size = input_bytes.len() as u64;
 
     let raw_svg = std::str::from_utf8(&input_bytes).map_err(|_| {
-        GlosoError::InvalidInput(format!("SVG input is not valid UTF-8: {}", input.display()))
+        LumisError::InvalidInput(format!("SVG input is not valid UTF-8: {}", input.display()))
     })?;
 
     let digits = precision.unwrap_or(DEFAULT_PRECISION).min(MAX_PRECISION);
@@ -64,10 +64,10 @@ pub(crate) fn optimize_svg_file(
     })
 }
 
-pub(crate) fn optimize_svg_str(input: &str, precision: u8) -> Result<String, GlosoError> {
+pub(crate) fn optimize_svg_str(input: &str, precision: u8) -> Result<String, LumisError> {
     let trimmed = input.trim_start_matches('\u{feff}').trim();
     if !contains_svg_root(trimmed) {
-        return Err(GlosoError::InvalidInput(
+        return Err(LumisError::InvalidInput(
             "input does not contain an <svg> root element".to_string(),
         ));
     }

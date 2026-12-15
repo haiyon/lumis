@@ -1,4 +1,4 @@
-use crate::api::GlosoError;
+use crate::api::LumisError;
 
 pub(crate) const BOX_ILOC: [u8; 4] = *b"iloc";
 
@@ -18,15 +18,15 @@ pub(crate) struct IlocExtentRecord {
     pub length: u32,
 }
 
-pub(crate) fn parse_iloc_box(payload: &[u8]) -> Result<ParsedIloc, GlosoError> {
+pub(crate) fn parse_iloc_box(payload: &[u8]) -> Result<ParsedIloc, LumisError> {
     if payload.len() < 8 {
-        return Err(GlosoError::Compression(
+        return Err(LumisError::Compression(
             "AVIF iloc box is truncated".to_string(),
         ));
     }
     let version = payload[0];
     if version != 0 {
-        return Err(GlosoError::Compression(format!(
+        return Err(LumisError::Compression(format!(
             "unsupported AVIF iloc version {version} during metadata muxing"
         )));
     }
@@ -34,7 +34,7 @@ pub(crate) fn parse_iloc_box(payload: &[u8]) -> Result<ParsedIloc, GlosoError> {
     let length_size = payload[4] & 0x0f;
     let base_offset_size = payload[5] >> 4;
     if offset_size != 4 || length_size != 4 || (base_offset_size != 0 && base_offset_size != 4) {
-        return Err(GlosoError::Compression(
+        return Err(LumisError::Compression(
             "unsupported AVIF iloc field sizes during metadata muxing".to_string(),
         ));
     }
@@ -45,7 +45,7 @@ pub(crate) fn parse_iloc_box(payload: &[u8]) -> Result<ParsedIloc, GlosoError> {
 
     for _ in 0..item_count {
         if cursor + 6 > payload.len() {
-            return Err(GlosoError::Compression(
+            return Err(LumisError::Compression(
                 "AVIF iloc item entry is truncated".to_string(),
             ));
         }
@@ -55,7 +55,7 @@ pub(crate) fn parse_iloc_box(payload: &[u8]) -> Result<ParsedIloc, GlosoError> {
 
         let base_offset = if base_offset_size == 4 {
             if cursor + 4 > payload.len() {
-                return Err(GlosoError::Compression(
+                return Err(LumisError::Compression(
                     "AVIF iloc base offset is truncated".to_string(),
                 ));
             }
@@ -72,7 +72,7 @@ pub(crate) fn parse_iloc_box(payload: &[u8]) -> Result<ParsedIloc, GlosoError> {
         };
 
         if cursor + 2 > payload.len() {
-            return Err(GlosoError::Compression(
+            return Err(LumisError::Compression(
                 "AVIF iloc extent count is truncated".to_string(),
             ));
         }
@@ -82,7 +82,7 @@ pub(crate) fn parse_iloc_box(payload: &[u8]) -> Result<ParsedIloc, GlosoError> {
         let mut extents = Vec::with_capacity(extent_count);
         for _ in 0..extent_count {
             if cursor + 8 > payload.len() {
-                return Err(GlosoError::Compression(
+                return Err(LumisError::Compression(
                     "AVIF iloc extent record is truncated".to_string(),
                 ));
             }
@@ -142,9 +142,9 @@ pub(crate) fn append_basic_box_header(
     out: &mut Vec<u8>,
     box_type: [u8; 4],
     total_len: usize,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     let size32 = u32::try_from(total_len)
-        .map_err(|_| GlosoError::InvalidInput("AVIF box exceeds 4 GiB size limit".to_string()))?;
+        .map_err(|_| LumisError::InvalidInput("AVIF box exceeds 4 GiB size limit".to_string()))?;
     out.extend_from_slice(&size32.to_be_bytes());
     out.extend_from_slice(&box_type);
     Ok(())
@@ -156,7 +156,7 @@ pub(crate) fn append_full_box_header(
     total_len: usize,
     version: u8,
     flags: u32,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     append_basic_box_header(out, box_type, total_len)?;
     out.push(version);
     let flag_bytes = flags.to_be_bytes();

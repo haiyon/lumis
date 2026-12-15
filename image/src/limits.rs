@@ -2,7 +2,7 @@ use std::path::Path;
 
 use image::Limits;
 
-use crate::api::{CompressionOptions, GlosoError};
+use crate::api::{CompressionOptions, LumisError};
 
 pub(crate) const EXIF_HEADER_PREFIX: &[u8] = b"Exif\0\0";
 // Generous desktop safety bounds that support ultra-tall captures and high-megapixel photos
@@ -34,31 +34,31 @@ pub(crate) fn validate_image_dimensions(
     context: &str,
     width: u32,
     height: u32,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     if width == 0 || height == 0 {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "{context} dimensions {width}x{height} must be non-zero"
         )));
     }
     let pixels = image_pixel_count((width, height)).ok_or_else(|| {
-        GlosoError::InvalidInput(format!("{context} dimensions overflow pixel count"))
+        LumisError::InvalidInput(format!("{context} dimensions overflow pixel count"))
     })?;
     let decoded_bytes = pixels.checked_mul(4).ok_or_else(|| {
-        GlosoError::InvalidInput(format!("{context} dimensions overflow working-set size"))
+        LumisError::InvalidInput(format!("{context} dimensions overflow working-set size"))
     })?;
 
     if width > MAX_IMAGE_WIDTH || height > MAX_IMAGE_HEIGHT {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "{context} dimensions {width}x{height} exceed the {MAX_IMAGE_WIDTH}x{MAX_IMAGE_HEIGHT} limit"
         )));
     }
     if pixels > MAX_IMAGE_PIXELS {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "{context} has {pixels} pixels, exceeding the {MAX_IMAGE_PIXELS}-pixel limit"
         )));
     }
     if decoded_bytes > MAX_DECODED_WORKING_SET_BYTES {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "{context} needs {decoded_bytes} decoded bytes, exceeding the {MAX_DECODED_WORKING_SET_BYTES}-byte limit"
         )));
     }
@@ -70,11 +70,11 @@ pub(crate) fn validate_decoder_resources(
     input: &Path,
     dimensions: (u32, u32),
     decoded_bytes: u64,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     let context = format!("input {}", input.display());
     validate_image_dimensions(&context, dimensions.0, dimensions.1)?;
     if decoded_bytes > MAX_DECODED_WORKING_SET_BYTES {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "{context} needs {decoded_bytes} decoded bytes, exceeding the {MAX_DECODED_WORKING_SET_BYTES}-byte limit"
         )));
     }
@@ -85,10 +85,10 @@ pub(crate) fn validate_metadata_size(
     kind: &str,
     bytes: Option<&[u8]>,
     limit: usize,
-) -> Result<(), GlosoError> {
+) -> Result<(), LumisError> {
     if let Some(bytes) = bytes {
         if bytes.len() > limit {
-            return Err(GlosoError::InvalidInput(format!(
+            return Err(LumisError::InvalidInput(format!(
                 "{kind} metadata exceeds the {limit}-byte limit"
             )));
         }
@@ -96,15 +96,15 @@ pub(crate) fn validate_metadata_size(
     Ok(())
 }
 
-pub(crate) fn validate_options(options: &CompressionOptions) -> Result<(), GlosoError> {
+pub(crate) fn validate_options(options: &CompressionOptions) -> Result<(), LumisError> {
     validate_quality(options.quality)?;
     validate_max_dimension(options.max_dimension)?;
     Ok(())
 }
 
-pub(crate) fn validate_quality(quality: u8) -> Result<(), GlosoError> {
+pub(crate) fn validate_quality(quality: u8) -> Result<(), LumisError> {
     if !(1..=100).contains(&quality) {
-        return Err(GlosoError::InvalidInput(format!(
+        return Err(LumisError::InvalidInput(format!(
             "quality must be between 1 and 100, got {quality}"
         )));
     }
@@ -112,9 +112,9 @@ pub(crate) fn validate_quality(quality: u8) -> Result<(), GlosoError> {
     Ok(())
 }
 
-pub(crate) fn validate_max_dimension(max_dimension: Option<u32>) -> Result<(), GlosoError> {
+pub(crate) fn validate_max_dimension(max_dimension: Option<u32>) -> Result<(), LumisError> {
     if max_dimension == Some(0) {
-        return Err(GlosoError::InvalidInput(
+        return Err(LumisError::InvalidInput(
             "max_dimension must be greater than 0 when provided".to_string(),
         ));
     }

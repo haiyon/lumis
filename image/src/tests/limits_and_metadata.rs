@@ -10,7 +10,7 @@ use super::fixtures::{
     sample_icc_profile, sample_options, write_sample_jpeg, write_sample_jpeg_with_exif_and_gps,
     write_sample_png, write_sample_png_with_icc, write_sample_png_with_icc_and_exif,
 };
-use crate::api::{CompressionOptions, GlosoError, ImageFormat, Optimizer};
+use crate::api::{CompressionOptions, ImageFormat, LumisError, Optimizer};
 use crate::formats::validate_input_resources;
 use crate::limits::{
     validate_image_dimensions, validate_max_dimension, validate_metadata_size, MAX_EXIF_BYTES,
@@ -21,7 +21,7 @@ use crate::metadata::{encode_exif_for_target, prepare_exif_for_output};
 #[test]
 fn test_zero_max_dimension_is_invalid() {
     let error = validate_max_dimension(Some(0)).unwrap_err();
-    assert!(matches!(error, GlosoError::InvalidInput(_)));
+    assert!(matches!(error, LumisError::InvalidInput(_)));
 }
 
 #[test]
@@ -33,7 +33,7 @@ fn test_missing_input_path_is_invalid() {
         .analyze(missing.display().to_string())
         .unwrap_err();
 
-    assert!(matches!(error, GlosoError::InvalidInput(_)));
+    assert!(matches!(error, LumisError::InvalidInput(_)));
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn test_rejects_oversized_png_dimensions_before_decode() {
         .analyze(input.display().to_string())
         .unwrap_err();
 
-    assert!(matches!(error, GlosoError::InvalidInput(message) if message.contains("limit")));
+    assert!(matches!(error, LumisError::InvalidInput(message) if message.contains("limit")));
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn test_image_limit_boundaries() {
     assert!(validate_image_dimensions("test", 2_400, 9_548).is_ok());
     assert!(validate_image_dimensions("test", 16_000, 16_000).is_ok());
     let error = validate_image_dimensions("test", 16_001, 16_001).unwrap_err();
-    assert!(matches!(error, GlosoError::InvalidInput(message) if message.contains("pixel")));
+    assert!(matches!(error, LumisError::InvalidInput(message) if message.contains("pixel")));
     assert!(validate_image_dimensions("test", MAX_IMAGE_WIDTH, MAX_IMAGE_HEIGHT).is_err());
 }
 
@@ -76,7 +76,7 @@ fn test_input_file_byte_limit_boundary() {
     assert!(validate_input_resources(&within_limit, ImageFormat::Png).is_ok());
     assert!(matches!(
         validate_input_resources(&over_limit, ImageFormat::Png),
-        Err(GlosoError::InvalidInput(message)) if message.contains("byte limit")
+        Err(LumisError::InvalidInput(message)) if message.contains("byte limit")
     ));
 }
 
@@ -88,7 +88,7 @@ fn test_metadata_limit_boundary() {
     assert!(validate_metadata_size("EXIF", Some(&at_limit), MAX_EXIF_BYTES).is_ok());
     assert!(matches!(
         validate_metadata_size("EXIF", Some(&over_limit), MAX_EXIF_BYTES),
-        Err(GlosoError::InvalidInput(message)) if message.contains("metadata")
+        Err(LumisError::InvalidInput(message)) if message.contains("metadata")
     ));
 }
 
@@ -96,7 +96,7 @@ fn test_metadata_limit_boundary() {
 fn test_oversized_exif_is_rejected_before_jpeg_app1_write() {
     let oversized_exif = vec![0x42_u8; MAX_JPEG_APP1_PAYLOAD_BYTES];
     let error = encode_exif_for_target(Some(&oversized_exif), ImageFormat::Jpeg).unwrap_err();
-    assert!(matches!(error, GlosoError::InvalidInput(msg) if msg.contains("APP1")));
+    assert!(matches!(error, LumisError::InvalidInput(msg) if msg.contains("APP1")));
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn test_strip_gps_fails_closed_on_malformed_exif() {
     )
     .unwrap_err();
 
-    assert!(matches!(error, GlosoError::Compression(msg) if msg.contains("GPS")));
+    assert!(matches!(error, LumisError::Compression(msg) if msg.contains("GPS")));
 }
 
 #[test]

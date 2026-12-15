@@ -1,6 +1,6 @@
 use image::metadata::Orientation;
 
-use crate::api::{GlosoError, ImageFormat};
+use crate::api::{ImageFormat, LumisError};
 use crate::limits::{
     validate_metadata_size, EXIF_HEADER_PREFIX, MAX_EXIF_BYTES, MAX_JPEG_APP1_PAYLOAD_BYTES,
 };
@@ -8,7 +8,7 @@ use crate::limits::{
 pub(crate) fn extract_exif_from_bytes(
     bytes: &[u8],
     detected_format: ImageFormat,
-) -> Result<Option<Vec<u8>>, GlosoError> {
+) -> Result<Option<Vec<u8>>, LumisError> {
     let exif = match detected_format {
         ImageFormat::Jpeg => extract_jpeg_exif(bytes),
         ImageFormat::Png => extract_png_exif(bytes),
@@ -140,7 +140,7 @@ fn extract_webp_exif(bytes: &[u8]) -> Option<Vec<u8>> {
 pub(crate) fn encode_exif_for_target(
     raw_exif: Option<&[u8]>,
     target_format: ImageFormat,
-) -> Result<Option<Vec<u8>>, GlosoError> {
+) -> Result<Option<Vec<u8>>, LumisError> {
     let Some(raw_exif) = raw_exif else {
         return Ok(None);
     };
@@ -149,7 +149,7 @@ pub(crate) fn encode_exif_for_target(
         ImageFormat::Jpeg => {
             let total_len = EXIF_HEADER_PREFIX.len() + raw_exif.len();
             if total_len > MAX_JPEG_APP1_PAYLOAD_BYTES {
-                return Err(GlosoError::InvalidInput(format!(
+                return Err(LumisError::InvalidInput(format!(
                     "EXIF metadata ({total_len} bytes) exceeds JPEG APP1 segment limit ({MAX_JPEG_APP1_PAYLOAD_BYTES} bytes)"
                 )));
             }
@@ -171,7 +171,7 @@ pub(crate) fn prepare_exif_for_output(
     strip_exif: bool,
     strip_gps: bool,
     applied_orientation: Orientation,
-) -> Result<Option<Vec<u8>>, GlosoError> {
+) -> Result<Option<Vec<u8>>, LumisError> {
     if strip_exif {
         return Ok(None);
     }
@@ -183,7 +183,7 @@ pub(crate) fn prepare_exif_for_output(
                 // Fail closed when GPS scrubbing is requested: never fall back to raw un-scrubbed EXIF.
                 let scrubbed = scrub_gps_exif_payload_from_bytes(input_bytes, detected_format)
                     .ok_or_else(|| {
-                        GlosoError::Compression(
+                        LumisError::Compression(
                             "failed to remove GPS metadata from EXIF payload safely".to_string(),
                         )
                     })?;
