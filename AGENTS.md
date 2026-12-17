@@ -30,8 +30,10 @@ When modifying shell scripts:
 bash -n scripts/*.sh
 ```
 
-## Git Commits
+## Git Commits & Releases
 
 - Commit locally on `main` as `Shen <ihaiyon@gmail.com>`.
 - Use concise imperative English commit messages without conventional-commit prefixes (`feat:`, `fix:`, `chore:`, etc.).
+- Never `--amend` commits that have already been pushed to `origin`; always create a new commit on top.
+- Before tagging `vX.Y.Z`, synchronize versions across `Cargo.toml`, `cli/Cargo.toml`, and `Cargo.lock`, and keep GitHub Release titles in `vX.Y.Z` format with concise notes.
 - Do not push unless explicitly instructed.
