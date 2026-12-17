@@ -24,6 +24,7 @@ pub use api::{
     EngineCapabilities, ImageFormat, ImageInspectionResult, ImageMetadata, LumisError, Optimizer,
     PaletteSwatch, SvgOptimizationResult, VisualSimilarityResult,
 };
+pub use similarity::compare_fingerprints;
 
 static RAYON_POOL_INIT: Once = Once::new();
 

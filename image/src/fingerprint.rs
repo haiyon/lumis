@@ -130,7 +130,8 @@ pub(crate) fn compute_dhash_hex(image: &DynamicImage) -> String {
 
 pub(crate) fn compute_dominant_color_hex(image: &DynamicImage) -> Option<String> {
     let sample = image.resize_exact(24, 24, FilterType::Triangle).to_rgba8();
-    let mut buckets = vec![(0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64); 4096];
+    let mut buckets: std::collections::HashMap<u16, (f64, f64, f64, f64)> =
+        std::collections::HashMap::with_capacity(64);
 
     for pixel in sample.pixels() {
         let [r, g, b, a] = pixel.0;
@@ -143,18 +144,20 @@ pub(crate) fn compute_dominant_color_hex(image: &DynamicImage) -> Option<String>
         let saturation = f64::from(max_c - min_c) / 255.0;
         let weight = alpha_weight * (1.0 + saturation * 2.5);
 
-        let idx =
-            ((usize::from(r) >> 4) << 8) | ((usize::from(g) >> 4) << 4) | (usize::from(b) >> 4);
-        let entry = &mut buckets[idx];
+        let idx = ((u16::from(r) >> 4) << 8) | ((u16::from(g) >> 4) << 4) | (u16::from(b) >> 4);
+        let entry = buckets.entry(idx).or_insert((0.0, 0.0, 0.0, 0.0));
         entry.0 += weight;
         entry.1 += f64::from(r) * weight;
         entry.2 += f64::from(g) * weight;
         entry.3 += f64::from(b) * weight;
     }
 
-    let (weight_sum, r_sum, g_sum, b_sum) = buckets
-        .into_iter()
-        .max_by(|lhs, rhs| lhs.0.total_cmp(&rhs.0))?;
+    let (_, (weight_sum, r_sum, g_sum, b_sum)) = buckets.into_iter().max_by(|lhs, rhs| {
+        lhs.1
+             .0
+            .total_cmp(&rhs.1 .0)
+            .then_with(|| lhs.0.cmp(&rhs.0))
+    })?;
 
     if weight_sum <= 0.0 {
         return None;

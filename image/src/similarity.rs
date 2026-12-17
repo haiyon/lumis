@@ -3,10 +3,7 @@ use crate::fingerprint::dhash_hamming_distance;
 
 /// Computes a unified multi-signal visual similarity score (`0.0..=1.0`) between two asset fingerprints.
 /// Combines perceptual dHash Hamming distance, weighted perceptual RGB color distance, and aspect ratio proximity.
-pub(crate) fn compare_fingerprints(
-    a: &AssetFingerprint,
-    b: &AssetFingerprint,
-) -> VisualSimilarityResult {
+pub fn compare_fingerprints(a: &AssetFingerprint, b: &AssetFingerprint) -> VisualSimilarityResult {
     let mut weighted_sum = 0.0;
     let mut weight_total = 0.0;
 

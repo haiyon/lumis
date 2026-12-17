@@ -92,14 +92,21 @@ pub(crate) fn compute_quality_metrics_from_images(
 }
 
 fn compute_psnr(reference: &[u8], candidate: &[u8]) -> f64 {
-    let sq_err_sum: u64 = reference
-        .iter()
-        .zip(candidate.iter())
-        .map(|(&lhs, &rhs)| {
-            let delta = i32::from(lhs) - i32::from(rhs);
-            (delta * delta) as u64
-        })
-        .sum();
+    let mut sq_err_sum: u64 = 0;
+    let (ref_chunks, ref_rem) = reference.as_chunks::<4>();
+    let (cmp_chunks, cmp_rem) = candidate.as_chunks::<4>();
+
+    for (&r, &c) in ref_chunks.iter().zip(cmp_chunks.iter()) {
+        let d0 = i32::from(r[0]) - i32::from(c[0]);
+        let d1 = i32::from(r[1]) - i32::from(c[1]);
+        let d2 = i32::from(r[2]) - i32::from(c[2]);
+        let d3 = i32::from(r[3]) - i32::from(c[3]);
+        sq_err_sum += (d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3) as u64;
+    }
+    for (&lhs, &rhs) in ref_rem.iter().zip(cmp_rem.iter()) {
+        let delta = i32::from(lhs) - i32::from(rhs);
+        sq_err_sum += (delta * delta) as u64;
+    }
 
     if sq_err_sum == 0 {
         return f64::INFINITY;
@@ -115,6 +122,7 @@ fn compute_ssim(reference: &[u8], candidate: &[u8], width: u32, height: u32) -> 
     let c2 = (0.03_f64 * 255.0).powi(2);
     let width_usize = width as usize;
     let height_usize = height as usize;
+    let row_stride = width_usize * 4;
 
     let mut total = 0.0;
     let mut blocks = 0_u32;
@@ -135,12 +143,20 @@ fn compute_ssim(reference: &[u8], candidate: &[u8], width: u32, height: u32) -> 
             let mut sum_cmp_sq = 0.0;
             let mut sum_cross = 0.0;
 
+            let x_byte_start = x0 * 4;
+            let x_byte_end = x1 * 4;
             for y in y0..y1 {
-                let row_base = y * width_usize;
-                for x in x0..x1 {
-                    let pixel_index = (row_base + x) * 4;
-                    let ref_luma = luma_over_white(&reference[pixel_index..pixel_index + 4]);
-                    let cmp_luma = luma_over_white(&candidate[pixel_index..pixel_index + 4]);
+                let row_offset = y * row_stride;
+                let ref_row = &reference[row_offset + x_byte_start..row_offset + x_byte_end];
+                let cmp_row = &candidate[row_offset + x_byte_start..row_offset + x_byte_end];
+                for (ref_px, cmp_px) in ref_row
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(cmp_row.as_chunks::<4>().0.iter())
+                {
+                    let ref_luma = luma_over_white(ref_px);
+                    let cmp_luma = luma_over_white(cmp_px);
                     sum_ref += ref_luma;
                     sum_cmp += cmp_luma;
                     sum_ref_sq += ref_luma * ref_luma;
@@ -182,7 +198,7 @@ fn compute_ssim(reference: &[u8], candidate: &[u8], width: u32, height: u32) -> 
 }
 
 #[inline(always)]
-fn luma_over_white(pixel: &[u8]) -> f64 {
+fn luma_over_white(pixel: &[u8; 4]) -> f64 {
     if pixel[3] == 255 {
         return 0.299 * f64::from(pixel[0])
             + 0.587 * f64::from(pixel[1])

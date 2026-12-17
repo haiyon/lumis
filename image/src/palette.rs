@@ -184,6 +184,7 @@ pub(crate) fn extract_palette_from_image(
     }
 
     let mut assignments = vec![0_usize; points.len()];
+    let mut sums = [(0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64); 16];
     for _ in 0..6 {
         for (i, pt) in points.iter().enumerate() {
             let mut best_c = 0;
@@ -201,7 +202,7 @@ pub(crate) fn extract_palette_from_image(
             assignments[i] = best_c;
         }
 
-        let mut sums = vec![(0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64); cluster_k];
+        sums[..cluster_k].fill((0.0, 0.0, 0.0, 0.0));
         for (i, pt) in points.iter().enumerate() {
             let s = &mut sums[assignments[i]];
             s.0 += pt.l * pt.weight;
@@ -209,24 +210,16 @@ pub(crate) fn extract_palette_from_image(
             s.2 += pt.b * pt.weight;
             s.3 += pt.weight;
         }
-        for (ci, s) in sums.into_iter().enumerate() {
+        for (ci, &s) in sums[..cluster_k].iter().enumerate() {
             if s.3 > 0.0 {
                 centers[ci] = (s.0 / s.3, s.1 / s.3, s.2 / s.3);
             }
         }
     }
 
-    let mut cluster_stats = vec![(0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64); cluster_k];
-    for (i, pt) in points.iter().enumerate() {
-        let st = &mut cluster_stats[assignments[i]];
-        st.0 += pt.l * pt.weight;
-        st.1 += pt.a * pt.weight;
-        st.2 += pt.b * pt.weight;
-        st.3 += pt.weight;
-    }
-
-    let mut ranked: Vec<(f64, f64, f64, f64)> = cluster_stats
-        .into_iter()
+    let mut ranked: Vec<(f64, f64, f64, f64)> = sums[..cluster_k]
+        .iter()
+        .copied()
         .filter(|st| st.3 > 0.0)
         .map(|st| (st.0 / st.3, st.1 / st.3, st.2 / st.3, st.3))
         .collect();

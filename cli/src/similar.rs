@@ -91,7 +91,7 @@ pub(crate) fn find_similar_images(
         match result {
             Ok(candidate_fp) => {
                 scanned_files += 1;
-                let sim = optimizer.compare_similarity(target_fp.clone(), candidate_fp.clone());
+                let sim = lumis_image::compare_fingerprints(&target_fp, &candidate_fp);
                 if sim.score >= min_score {
                     matches.push(SimilarMatchItem {
                         path: candidate_fp.input_path,

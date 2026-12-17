@@ -115,14 +115,53 @@ pub(crate) fn scan_duplicates(
 
     let mut similar_pairs = Vec::new();
     if !exact_only {
-        let optimizer = Optimizer::new();
-        for i in 0..unique_visual_reps.len() {
-            for j in (i + 1)..unique_visual_reps.len() {
-                let (fp_a, dhash_a) = unique_visual_reps[i];
-                let (fp_b, dhash_b) = unique_visual_reps[j];
-                if let Ok(distance) =
-                    optimizer.hamming_distance(dhash_a.to_string(), dhash_b.to_string())
-                {
+        // Pre-parse 64-bit dHashes once in O(N) so the O(N^2) pair scan executes a single
+        // hardware POPCNT instruction per pair with zero heap allocations.
+        let parsed_reps: Vec<(&AssetFingerprint, &str, u64)> = unique_visual_reps
+            .iter()
+            .filter_map(|&(fp, dhash)| {
+                let trimmed = dhash.trim();
+                if trimmed.len() == 16 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    u64::from_str_radix(trimmed, 16)
+                        .ok()
+                        .map(|bits| (fp, dhash, bits))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let reps = parsed_reps.as_slice();
+        if reps.len() >= 128 {
+            similar_pairs = pool.install(|| {
+                (0..reps.len())
+                    .into_par_iter()
+                    .flat_map_iter(|i| {
+                        let (fp_a, dhash_a, bits_a) = reps[i];
+                        reps[(i + 1)..]
+                            .iter()
+                            .filter_map(move |&(fp_b, dhash_b, bits_b)| {
+                                let distance = (bits_a ^ bits_b).count_ones();
+                                if distance <= threshold {
+                                    Some(SimilarImagePair {
+                                        file_a: fp_a.input_path.clone(),
+                                        file_b: fp_b.input_path.clone(),
+                                        dhash_a: dhash_a.to_string(),
+                                        dhash_b: dhash_b.to_string(),
+                                        hamming_distance: distance,
+                                    })
+                                } else {
+                                    None
+                                }
+                            })
+                    })
+                    .collect()
+            });
+        } else {
+            for i in 0..parsed_reps.len() {
+                let (fp_a, dhash_a, bits_a) = parsed_reps[i];
+                for &(fp_b, dhash_b, bits_b) in &parsed_reps[(i + 1)..] {
+                    let distance = (bits_a ^ bits_b).count_ones();
                     if distance <= threshold {
                         similar_pairs.push(SimilarImagePair {
                             file_a: fp_a.input_path.clone(),
@@ -135,7 +174,12 @@ pub(crate) fn scan_duplicates(
                 }
             }
         }
-        similar_pairs.sort_by_key(|pair| (pair.hamming_distance, pair.file_a.clone()));
+        similar_pairs.sort_by(|lhs, rhs| {
+            lhs.hamming_distance
+                .cmp(&rhs.hamming_distance)
+                .then_with(|| lhs.file_a.cmp(&rhs.file_a))
+                .then_with(|| lhs.file_b.cmp(&rhs.file_b))
+        });
     }
 
     Ok(DedupeReport {
