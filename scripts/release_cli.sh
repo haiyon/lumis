@@ -406,12 +406,9 @@ if [[ "${UPLOAD_RELEASE}" -eq 1 ]]; then
   if gh release view "${RELEASE_TAG}" --repo "${RELEASE_REPO}" >/dev/null 2>&1; then
     run_cmd gh release upload "${RELEASE_TAG}" --repo "${RELEASE_REPO}" --clobber "${PACKAGED_FILES[@]}"
   else
-    RELEASE_NOTES="CLI release ${CLI_VERSION}."
-    if [[ -n "${DOWNLOAD_BASE_URL}" ]]; then
-      RELEASE_NOTES="CLI release ${CLI_VERSION} (primary mirror: ${DOWNLOAD_BASE_URL}/)."
-    fi
+    RELEASE_NOTES="Release ${RELEASE_TAG}."
     run_cmd gh release create "${RELEASE_TAG}" --repo "${RELEASE_REPO}" \
-      --title "${CLI_VERSION}" \
+      --title "${RELEASE_TAG}" \
       --notes "${RELEASE_NOTES}" \
       "${PACKAGED_FILES[@]}"
   fi

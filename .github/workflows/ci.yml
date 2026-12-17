@@ -20,6 +20,11 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-${{ matrix.os }}
+
       - name: Install system dependencies (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y nasm pkg-config libdav1d-dev
@@ -27,6 +32,13 @@ jobs:
       - name: Install system dependencies (macOS)
         if: runner.os == 'macOS'
         run: brew install nasm pkg-config dav1d
+
+      - name: Cache vcpkg dav1d (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_INSTALLATION_ROOT }}\installed\x64-windows-static-md
+          key: vcpkg-dav1d-x64-windows-static-md-v1
 
       - name: Install system dependencies (Windows)
         if: runner.os == 'Windows'
@@ -42,8 +54,12 @@ jobs:
             Split-Path -Parent (Get-Command vcpkg -ErrorAction Stop).Source
           }
           $env:VCPKG_ROOT = $vcpkgRoot
-          vcpkg install dav1d:x64-windows-static-md --vcpkg-root "$vcpkgRoot"
           $pkgConfigDir = Join-Path $vcpkgRoot "installed\x64-windows-static-md\lib\pkgconfig"
+          if (-not (Test-Path (Join-Path $pkgConfigDir "dav1d.pc"))) {
+            vcpkg install dav1d:x64-windows-static-md --vcpkg-root "$vcpkgRoot"
+          } else {
+            Write-Host "Using cached dav1d from $pkgConfigDir"
+          }
           if (-not (Test-Path (Join-Path $pkgConfigDir "dav1d.pc"))) {
             throw "dav1d.pc not found in $pkgConfigDir"
           }

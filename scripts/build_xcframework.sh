@@ -14,6 +14,7 @@ RUST_TARGETS=(
 )
 INCLUDE_IOS=0
 SANITIZE_ONLY=0
+REUSE_CACHE=0
 DAV1D_INSTALL_ROOT=""
 IPHONEOS_DEPLOYMENT_TARGET="16.0"
 MIN_IOS_FLAG="-miphoneos-version-min=${IPHONEOS_DEPLOYMENT_TARGET}"
@@ -37,6 +38,7 @@ Options:
                                  (default: $LUMIS_SWIFT_PACKAGE_DIR or dist/LumisImage)
   --include-ios                  Include aarch64-apple-ios and aarch64-apple-ios-sim slices
   --dav1d-install-root <path>    Preserve per-target static dav1d installs under <path>
+  --reuse-cache                  Reuse existing Cargo target artifacts and matching dav1d installs
   --sanitize-generated-bindings  Sanitize existing generated bindings in --package-dir and exit
   -h, --help                     Show this help message
 EOF
@@ -56,6 +58,10 @@ while [[ $# -gt 0 ]]; do
     --dav1d-install-root)
       DAV1D_INSTALL_ROOT="${2:-}"
       shift 2
+      ;;
+    --reuse-cache)
+      REUSE_CACHE=1
+      shift
       ;;
     --sanitize-generated-bindings)
       SANITIZE_ONLY=1
@@ -343,6 +349,15 @@ build_dav1d_target() {
   build_dir="$target_root/build"
   install_dir="$target_root/release"
 
+  if [[ "$REUSE_CACHE" -eq 1 \
+    && -f "$install_dir/lib/libdav1d.a" \
+    && -f "$install_dir/lib/pkgconfig/dav1d.pc" \
+    && -f "$install_dir/.dav1d-commit" \
+    && "$(cat "$install_dir/.dav1d-commit")" == "$DAV1D_COMMIT" ]]; then
+    echo "Reusing cached dav1d ${DAV1D_VERSION} for ${rust_target}."
+    return 0
+  fi
+
   rm -rf "$target_root"
   mkdir -p "$target_root"
 
@@ -392,6 +407,7 @@ build_dav1d_target() {
     echo "error: failed to install libdav1d.a for ${rust_target}" >&2
     exit 1
   fi
+  printf '%s\n' "$DAV1D_COMMIT" > "$install_dir/.dav1d-commit"
 }
 
 build_rust_target() {
@@ -504,12 +520,29 @@ if [[ "$SANITIZE_ONLY" -eq 1 ]]; then
   exit 0
 fi
 
-echo "Cleaning stale target artifacts..."
+if [[ "$REUSE_CACHE" -eq 0 ]]; then
+  echo "Cleaning stale target artifacts..."
+  for rust_target in "${RUST_TARGETS[@]}"; do
+    cargo clean --manifest-path "$CORE_MANIFEST" --target "$rust_target"
+  done
+fi
+
+NEED_DAV1D_SOURCE=0
 for rust_target in "${RUST_TARGETS[@]}"; do
-  cargo clean --manifest-path "$CORE_MANIFEST" --target "$rust_target"
+  install_dir="$(dav1d_install_dir_for_target "$rust_target")"
+  if [[ "$REUSE_CACHE" -eq 0 \
+    || ! -f "$install_dir/lib/libdav1d.a" \
+    || ! -f "$install_dir/lib/pkgconfig/dav1d.pc" \
+    || ! -f "$install_dir/.dav1d-commit" \
+    || "$(cat "$install_dir/.dav1d-commit")" != "$DAV1D_COMMIT" ]]; then
+    NEED_DAV1D_SOURCE=1
+    break
+  fi
 done
 
-prepare_dav1d_source
+if [[ "$NEED_DAV1D_SOURCE" -eq 1 ]]; then
+  prepare_dav1d_source
+fi
 
 for rust_target in "${RUST_TARGETS[@]}"; do
   build_dav1d_target "$rust_target"

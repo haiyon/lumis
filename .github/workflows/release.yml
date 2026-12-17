@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v1.0.0)"
         required: true
         type: string
       publish_r2:
@@ -31,6 +31,18 @@ jobs:
           components: clippy
           targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios,aarch64-apple-ios-sim
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-apple
+          cache-all-crates: true
+
+      - name: Cache Apple dav1d builds
+        uses: actions/cache@v4
+        with:
+          path: dist/dav1d
+          key: apple-dav1d-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build_xcframework.sh') }}
+
       - name: Install build dependencies
         run: brew install nasm meson ninja pkg-config
 
@@ -39,6 +51,7 @@ jobs:
           chmod +x scripts/build_xcframework.sh scripts/validate_uniffi_bindings.sh
           ./scripts/build_xcframework.sh \
             --include-ios \
+            --reuse-cache \
             --package-dir dist/LumisImage \
             --dav1d-install-root dist/dav1d
 
@@ -164,6 +177,11 @@ jobs:
         with:
           components: clippy
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux
+
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y nasm pkg-config libdav1d-dev
 
@@ -213,6 +231,17 @@ jobs:
         with:
           components: clippy
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+
+      - name: Cache vcpkg dav1d (Windows)
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_INSTALLATION_ROOT }}\installed\x64-windows-static-md
+          key: vcpkg-dav1d-x64-windows-static-md-v1
+
       - name: Install build dependencies
         shell: pwsh
         run: |
@@ -226,8 +255,12 @@ jobs:
             Split-Path -Parent (Get-Command vcpkg -ErrorAction Stop).Source
           }
           $env:VCPKG_ROOT = $vcpkgRoot
-          vcpkg install dav1d:x64-windows-static-md --vcpkg-root "$vcpkgRoot"
           $pkgConfigDir = Join-Path $vcpkgRoot "installed\x64-windows-static-md\lib\pkgconfig"
+          if (-not (Test-Path (Join-Path $pkgConfigDir "dav1d.pc"))) {
+            vcpkg install dav1d:x64-windows-static-md --vcpkg-root "$vcpkgRoot"
+          } else {
+            Write-Host "Using cached dav1d from $pkgConfigDir"
+          }
           if (-not (Test-Path (Join-Path $pkgConfigDir "dav1d.pc"))) {
             throw "dav1d.pc not found in $pkgConfigDir"
           }
@@ -332,8 +365,6 @@ jobs:
           prev_tag = os.environ.get("LUMIS_PREV_TAG", "").strip()
           repo = os.environ.get("LUMIS_REPO", "").strip()
           server_url = os.environ.get("LUMIS_SERVER_URL", "").rstrip("/")
-          is_prerelease = "-" in tag_name
-          gh_download_base = f"{server_url}/{repo}/releases/download/{tag_name}" if (server_url and repo) else ""
 
           assets = []
           for name in file_names:
@@ -357,45 +388,6 @@ jobs:
               json.dump(payload, fh, indent=2)
               fh.write("\n")
 
-          def label_for(name: str):
-              if name.startswith("lumis-") and (name.endswith(".tar.gz") or name.endswith(".zip")):
-                  if "darwin-universal" in name:
-                      return ("CLI", "macOS (Universal)")
-                  if "darwin-arm64" in name:
-                      return ("CLI", "macOS (Apple Silicon)")
-                  if "darwin-x86_64" in name:
-                      return ("CLI", "macOS (Intel)")
-                  if "linux-x86_64" in name:
-                      return ("CLI", "Linux (x86_64)")
-                  if "windows-x86_64" in name:
-                      return ("CLI", "Windows (x86_64)")
-              if name.startswith("liblumis_image-") and (name.endswith(".tar.gz") or name.endswith(".zip")):
-                  if "darwin-arm64" in name:
-                      return ("Native Library", "macOS (Apple Silicon)")
-                  if "darwin-x86_64" in name:
-                      return ("Native Library", "macOS (Intel)")
-                  if "linux-x86_64" in name:
-                      return ("Native Library", "Linux (x86_64)")
-                  if "windows-x86_64" in name:
-                      return ("Native Library", "Windows (x86_64)")
-              if name.startswith("LumisImageFFI-") and name.endswith(".xcframework.zip"):
-                  return ("Apple Framework", "macOS / iOS XCFramework")
-              if name.startswith("Dav1dFFI-") and name.endswith(".xcframework.zip"):
-                  return ("Apple Framework", "dav1d XCFramework")
-              if name.startswith("LumisImage-swift-") and name.endswith(".tar.gz"):
-                  return ("Swift Bindings", "UniFFI Swift Package")
-              return None
-
-          link_base = base_url or gh_download_base
-          download_col = "Direct (R2)" if base_url else "Download"
-          rows = []
-          for name in file_names:
-              meta = label_for(name)
-              if meta:
-                  kind, platform = meta
-                  link = f"[`{name}`]({link_base}/{name})" if link_base else f"`{name}`"
-                  rows.append(f"| {kind} | {platform} | {link} |")
-
           lines = []
           if commits:
               lines.append("### Changes")
@@ -403,24 +395,8 @@ jobs:
               lines.append(commits)
               lines.append("")
 
-          if rows:
-              lines.append("### Downloads")
-              lines.append("")
-              lines.append(f"| Package | Platform | {download_col} |")
-              lines.append("| --- | --- | --- |")
-              lines.extend(rows)
-              lines.append("")
-
-          checksum_name = f"lumis-{version}-checksums.txt"
-          meta_links = []
-          if link_base:
-              meta_links.append(f"[SHA-256 Checksums]({link_base}/{checksum_name})")
-          if base_url and not is_prerelease:
-              meta_links.append(f"[Release Manifest (`latest.json`)]({base_url}/latest.json)")
           if prev_tag and repo and server_url:
-              meta_links.append(f"[Full Changelog]({server_url}/{repo}/compare/{prev_tag}...{tag_name})")
-          if meta_links:
-              lines.append(" · ".join(meta_links))
+              lines.append(f"**Full Changelog**: {server_url}/{repo}/compare/{prev_tag}...{tag_name}")
               lines.append("")
 
           with open(notes_path, "w", encoding="utf-8") as fh:
@@ -499,7 +475,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          RELEASE_TITLE="${RELEASE_TAG#v}"
+          RELEASE_TITLE="v${RELEASE_TAG#v}"
           PRERELEASE_FLAG=()
           if [[ "${RELEASE_TAG}" == *-* ]]; then
             PRERELEASE_FLAG=(--prerelease)
