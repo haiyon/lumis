@@ -170,23 +170,25 @@ fn magic_byte_sniffing_distinguishes_video_from_audio_and_images() {
     );
 }
 
-#[cfg(unix)]
 #[test]
-fn validate_video_input_rejects_symlinks_and_empty_files() {
-    use std::os::unix::fs::symlink;
-
+fn validate_video_input_rejects_empty_files_and_symlinks() {
     let dir = tempdir().unwrap();
     let empty = dir.path().join("empty.mp4");
     std::fs::write(&empty, b"").unwrap();
     assert!(validate_video_input(&empty).is_err());
 
-    let real = dir.path().join("real.mp4");
-    let link = dir.path().join("link.mp4");
-    std::fs::write(&real, b"\x00\x00\x00\x18ftypisom").unwrap();
-    symlink(&real, &link).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
 
-    let err = validate_video_input(&link).unwrap_err();
-    assert!(err.to_string().contains("symbolic link"));
+        let real = dir.path().join("real.mp4");
+        let link = dir.path().join("link.mp4");
+        std::fs::write(&real, b"\x00\x00\x00\x18ftypisom").unwrap();
+        symlink(&real, &link).unwrap();
+
+        let err = validate_video_input(&link).unwrap_err();
+        assert!(err.to_string().contains("symbolic link"));
+    }
 }
 
 #[test]
