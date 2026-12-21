@@ -97,7 +97,7 @@ fn test_fingerprint_non_image_file_returns_sha256_only() {
 }
 
 #[test]
-fn test_analyze_and_fingerprint_single_pass_matches_individual_apis() {
+fn test_inspect_single_pass_matches_individual_apis_and_extracts_palette() {
     let temp_dir = TempDir::new().unwrap();
     let png_path = temp_dir.path().join("single_pass.png");
     write_sample_png(&png_path, 48, 32);
@@ -105,9 +105,13 @@ fn test_analyze_and_fingerprint_single_pass_matches_individual_apis() {
     let optimizer = Optimizer::new();
     let path_str = png_path.display().to_string();
 
-    let combined = optimizer.analyze_and_fingerprint(path_str.clone()).unwrap();
+    let combined = optimizer.inspect(path_str.clone(), None).unwrap();
+    let combined_with_palette = optimizer.inspect(path_str.clone(), Some(4)).unwrap();
     let meta = optimizer.analyze(path_str.clone()).unwrap();
     let fp = optimizer.fingerprint(path_str.clone()).unwrap();
+    let palette = optimizer
+        .extract_palette(path_str.clone(), Some(4))
+        .unwrap();
     let sha = optimizer.sha256_file(path_str).unwrap();
 
     assert_eq!(combined.metadata.width, meta.width);
@@ -119,6 +123,8 @@ fn test_analyze_and_fingerprint_single_pass_matches_individual_apis() {
     assert_eq!(combined.sha256, fp.sha256);
     assert_eq!(Some(combined.dhash.clone()), fp.dhash);
     assert_eq!(combined.dominant_color, fp.dominant_color);
+    assert!(combined.palette.is_none());
+    assert_eq!(combined_with_palette.palette, Some(palette.swatches));
     assert_eq!(fp.has_alpha, Some(meta.has_alpha));
 }
 

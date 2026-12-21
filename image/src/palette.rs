@@ -106,8 +106,8 @@ pub(crate) fn extract_palette_from_image(
         (r, g, b)
     }
 
-    let mut cell_map: std::collections::HashMap<u32, (f64, f64, f64, f64)> =
-        std::collections::HashMap::with_capacity(256);
+    // Deterministic, zero-SipHash quantization into 5-bit RGB cells (max 64*64 = 4096 pixels).
+    let mut raw_cells: Vec<(u32, f64, f64, f64, f64)> = Vec::with_capacity(64 * 64);
 
     for (idx_px, pixel) in sample.pixels().enumerate() {
         let [r, g, b, a] = pixel.0;
@@ -125,33 +125,43 @@ pub(crate) fn extract_palette_from_image(
 
         let key = ((u32::from(r) >> 3) << 10) | ((u32::from(g) >> 3) << 5) | (u32::from(b) >> 3);
         let w = alpha * radial;
-        let entry = cell_map.entry(key).or_insert((0.0, 0.0, 0.0, 0.0));
-        entry.0 += w;
-        entry.1 += rf * w;
-        entry.2 += gf * w;
-        entry.3 += bf * w;
+        raw_cells.push((key, w, rf * w, gf * w, bf * w));
     }
 
-    if cell_map.is_empty() {
+    if raw_cells.is_empty() {
         return Vec::new();
     }
 
-    let points: Vec<SamplePoint> = cell_map
-        .into_values()
-        .filter(|(w, _, _, _)| *w > 0.0)
-        .map(|(w, rs, gs, bs)| {
+    raw_cells.sort_unstable_by_key(|c| c.0);
+
+    let mut points: Vec<SamplePoint> = Vec::with_capacity(256);
+    let mut idx = 0;
+    while idx < raw_cells.len() {
+        let key = raw_cells[idx].0;
+        let mut w = 0.0;
+        let mut rs = 0.0;
+        let mut gs = 0.0;
+        let mut bs = 0.0;
+        while idx < raw_cells.len() && raw_cells[idx].0 == key {
+            w += raw_cells[idx].1;
+            rs += raw_cells[idx].2;
+            gs += raw_cells[idx].3;
+            bs += raw_cells[idx].4;
+            idx += 1;
+        }
+        if w > 0.0 {
             let (l, a, b) = rgb_to_oklab(rs / w, gs / w, bs / w);
             let chroma = (a * a + b * b).sqrt();
             let chroma_boost = 1.0 + (chroma * 5.5).min(2.2);
             let tone_factor = if l > 0.10 && l < 0.94 { 1.0 } else { 0.65 };
-            SamplePoint {
+            points.push(SamplePoint {
                 l,
                 a,
                 b,
                 weight: w * chroma_boost * tone_factor,
-            }
-        })
-        .collect();
+            });
+        }
+    }
 
     let cluster_k = (max_colors * 2).clamp(2, 16).min(points.len());
     let mut centers: Vec<(f64, f64, f64)> = Vec::with_capacity(cluster_k);

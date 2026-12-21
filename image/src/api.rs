@@ -37,25 +37,36 @@ pub enum ImageFormat {
     Avif,
 }
 
-#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(uniffi::Enum, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CompressionEffort {
     Fast,
+    #[default]
     Balanced,
     Best,
 }
 
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct CompressionOptions {
+    #[uniffi(default = 82)]
     pub quality: u8,
+    #[uniffi(default = None)]
     pub format: Option<ImageFormat>,
+    #[uniffi(default = true)]
     pub prefer_smaller_output: bool,
+    #[uniffi(default = None)]
     pub max_dimension: Option<u32>,
     pub effort: CompressionEffort,
+    #[uniffi(default = true)]
     pub strip_metadata: bool,
+    #[uniffi(default = false)]
     pub strip_exif: bool,
+    #[uniffi(default = false)]
     pub strip_gps: bool,
+    #[uniffi(default = false)]
     pub preserve_icc: bool,
+    #[uniffi(default = false)]
     pub compute_metrics: bool,
+    #[uniffi(default = false)]
     pub lossy_png: bool,
 }
 
@@ -138,13 +149,14 @@ pub struct AssetFingerprint {
     pub has_alpha: Option<bool>,
 }
 
-/// Combined single-pass image metadata and cryptographic/perceptual fingerprint result.
+/// Combined single-pass image metadata, cryptographic/perceptual fingerprint, and optional palette.
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct ImageInspectionResult {
     pub metadata: ImageMetadata,
     pub sha256: String,
     pub dhash: String,
     pub dominant_color: Option<String>,
+    pub palette: Option<Vec<PaletteSwatch>>,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -212,11 +224,14 @@ impl Optimizer {
         analyze_input(Path::new(&input_path))
     }
 
-    pub fn analyze_and_fingerprint(
+    /// Inspects an image (metadata, SHA-256, dHash, dominant color, and optional palette) in one pass.
+    #[uniffi::method(default(palette_colors = None))]
+    pub fn inspect(
         &self,
         input_path: String,
+        palette_colors: Option<u32>,
     ) -> Result<ImageInspectionResult, LumisError> {
-        crate::fingerprint::analyze_and_fingerprint_file(input_path)
+        crate::fingerprint::inspect_image_file(input_path, palette_colors)
     }
 
     pub fn sha256_file(&self, input_path: String) -> Result<String, LumisError> {
@@ -232,6 +247,7 @@ impl Optimizer {
         compress_image(input_path, output_path, options)
     }
 
+    #[uniffi::method(default(precision = None, prefer_smaller_output = true))]
     pub fn optimize_svg(
         &self,
         input_path: String,
@@ -250,6 +266,7 @@ impl Optimizer {
         dhash_hamming_distance(&hash_a, &hash_b)
     }
 
+    #[uniffi::method(default(max_colors = None))]
     pub fn extract_palette(
         &self,
         input_path: String,

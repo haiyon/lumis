@@ -8,7 +8,7 @@ Cross-platform Rust media optimization, SVG minification, perceptual fingerprint
 | --- | --- |
 | `capabilities()` | Return engine version, supported formats, and safety limits (`EngineCapabilities`). |
 | `analyze(input_path)` | Detect format, dimensions, alpha channel, and byte size. |
-| `analyze_and_fingerprint(input_path)` | Single-pass metadata, SHA-256, 64-bit dHash, and dominant color inspection. |
+| `inspect(input_path, palette_colors?)` | Single-pass metadata, SHA-256, 64-bit dHash, dominant color, and optional perceptual palette inspection. |
 | `sha256_file(input_path)` | Streaming SHA-256 hash for any regular file within size limits. |
 | `compress(input_path, output_path, options)` | Decode, resize, strip/preserve metadata, encode, and atomically write optimized output. |
 | `optimize_svg(input_path, output_path, precision, prefer_smaller_output)` | Minify SVG documents while preserving `<text>`, `<style>`, `<script>`, and `CDATA`. |

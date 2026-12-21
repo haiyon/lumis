@@ -7,7 +7,7 @@ use image::imageops::FilterType;
 use image::{metadata::Orientation, DynamicImage, GenericImageView};
 use sha2::{Digest, Sha256};
 
-use crate::api::{AssetFingerprint, ImageInspectionResult, LumisError, PaletteSwatch};
+use crate::api::{AssetFingerprint, ImageInspectionResult, LumisError};
 use crate::formats::{
     detect_format_from_bytes_or_path, read_bounded_input_bytes, validate_input_path,
 };
@@ -20,19 +20,12 @@ pub(crate) fn sha256_validated_file(path: &Path) -> Result<String, LumisError> {
     sha256_file_hex(path)
 }
 
-pub(crate) fn analyze_and_fingerprint_file(
-    input_path: String,
-) -> Result<ImageInspectionResult, LumisError> {
-    let (inspection, _) = inspect_image_with_palette(input_path, None)?;
-    Ok(inspection)
-}
-
 /// Inspects an image file (metadata, SHA-256, dHash, dominant color) and optionally
 /// extracts a perceptual color palette in a single read and single decode pass.
-pub fn inspect_image_with_palette(
+pub(crate) fn inspect_image_file(
     input_path: String,
     palette_colors: Option<u32>,
-) -> Result<(ImageInspectionResult, Option<Vec<PaletteSwatch>>), LumisError> {
+) -> Result<ImageInspectionResult, LumisError> {
     let path = Path::new(&input_path);
     validate_input_path(path)?;
 
@@ -51,15 +44,13 @@ pub fn inspect_image_with_palette(
     let palette = palette_colors
         .map(|colors| extract_palette_from_image(&image, (colors as usize).clamp(1, 16)));
 
-    Ok((
-        ImageInspectionResult {
-            metadata: inspected.metadata,
-            sha256,
-            dhash,
-            dominant_color,
-        },
+    Ok(ImageInspectionResult {
+        metadata: inspected.metadata,
+        sha256,
+        dhash,
+        dominant_color,
         palette,
-    ))
+    })
 }
 
 pub(crate) fn fingerprint_file(input_path: String) -> Result<AssetFingerprint, LumisError> {

@@ -187,12 +187,10 @@ fn main() -> Result<()> {
                 }
             }
             MediaKind::Image => {
-                let (inspection, extracted_palette) = lumis_image::inspect_image_with_palette(
-                    input.display().to_string(),
-                    palette.then_some(colors),
-                )
-                .with_context(|| format!("failed to inspect {}", input.display()))?;
-                let swatches = extracted_palette.map(|items| {
+                let inspection = optimizer
+                    .inspect(input.display().to_string(), palette.then_some(colors))
+                    .with_context(|| format!("failed to inspect {}", input.display()))?;
+                let swatches = inspection.palette.map(|items| {
                     items
                         .into_iter()
                         .map(|s| PaletteSwatchJson {
