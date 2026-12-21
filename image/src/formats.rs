@@ -188,51 +188,26 @@ pub(crate) fn detect_format_from_extension(extension: &str) -> Result<ImageForma
     }
 }
 
-pub(crate) fn supports_output_format(_format: ImageFormat) -> bool {
-    true
-}
-
-pub(crate) fn fallback_static_output_format(has_alpha: bool) -> ImageFormat {
-    if has_alpha {
-        ImageFormat::Png
-    } else {
-        ImageFormat::Jpeg
-    }
-}
-
 pub(crate) fn resolve_target_format(
     requested: Option<ImageFormat>,
     detected: ImageFormat,
     output: &Path,
-    has_alpha: bool,
+    _has_alpha: bool,
 ) -> Result<ImageFormat, LumisError> {
     if let Some(format) = requested {
-        if supports_output_format(format) {
-            return Ok(format);
-        }
-
-        return Err(LumisError::UnsupportedFormat(format!(
-            "{} output is currently unsupported",
-            image_format_label(format)
-        )));
+        return Ok(format);
     }
 
-    let format_from_output_path = output
+    if let Some(format_from_output_path) = output
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
         .and_then(|extension| detect_format_from_extension(&extension).ok())
-        .filter(|format| supports_output_format(*format));
-
-    if let Some(format) = format_from_output_path {
-        return Ok(format);
+    {
+        return Ok(format_from_output_path);
     }
 
-    if supports_output_format(detected) {
-        return Ok(detected);
-    }
-
-    Ok(fallback_static_output_format(has_alpha))
+    Ok(detected)
 }
 
 pub(crate) fn image_format_label(format: ImageFormat) -> &'static str {

@@ -187,31 +187,23 @@ fn main() -> Result<()> {
                 }
             }
             MediaKind::Image => {
-                let inspection = optimizer
-                    .analyze_and_fingerprint(input.display().to_string())
-                    .with_context(|| format!("failed to inspect {}", input.display()))?;
-                let swatches = if palette {
-                    let extracted = optimizer
-                        .extract_palette(input.display().to_string(), Some(colors))
-                        .with_context(|| {
-                            format!("failed to extract palette from {}", input.display())
-                        })?;
-                    Some(
-                        extracted
-                            .swatches
-                            .into_iter()
-                            .map(|s| PaletteSwatchJson {
-                                hex: s.hex,
-                                r: s.r,
-                                g: s.g,
-                                b: s.b,
-                                coverage: s.coverage,
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                } else {
-                    None
-                };
+                let (inspection, extracted_palette) = lumis_image::inspect_image_with_palette(
+                    input.display().to_string(),
+                    palette.then_some(colors),
+                )
+                .with_context(|| format!("failed to inspect {}", input.display()))?;
+                let swatches = extracted_palette.map(|items| {
+                    items
+                        .into_iter()
+                        .map(|s| PaletteSwatchJson {
+                            hex: s.hex,
+                            r: s.r,
+                            g: s.g,
+                            b: s.b,
+                            coverage: s.coverage,
+                        })
+                        .collect::<Vec<_>>()
+                });
 
                 if json {
                     let payload = InspectJsonOutput {

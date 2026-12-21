@@ -1193,6 +1193,7 @@ dependencies = [
  "ravif",
  "rayon",
  "rgb",
+ "sha2",
  "tempfile",
  "thiserror",
  "uniffi",
