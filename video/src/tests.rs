@@ -30,6 +30,110 @@ fn capabilities_and_codec_resolution_rules() {
 }
 
 #[test]
+fn video_and_ffmpeg_audio_option_validation_rejects_invalid_bounds() {
+    use crate::{validate_ffmpeg_audio_options, validate_video_options};
+
+    // Valid defaults
+    assert!(validate_video_options(
+        &VideoCompressionOptions::default(),
+        Some(ResolvedVideoCodec::H264)
+    )
+    .is_ok());
+
+    // CRF bounds: H.264/HEVC max 51, AV1/VP9 max 63
+    assert!(validate_video_options(
+        &VideoCompressionOptions {
+            crf: Some(52),
+            ..Default::default()
+        },
+        Some(ResolvedVideoCodec::H264)
+    )
+    .is_err());
+    assert!(validate_video_options(
+        &VideoCompressionOptions {
+            crf: Some(60),
+            ..Default::default()
+        },
+        Some(ResolvedVideoCodec::Av1)
+    )
+    .is_ok());
+    assert!(validate_video_options(
+        &VideoCompressionOptions {
+            crf: Some(64),
+            ..Default::default()
+        },
+        Some(ResolvedVideoCodec::Vp9)
+    )
+    .is_err());
+
+    // Height, fps, and audio bitrate bounds
+    assert!(validate_video_options(
+        &VideoCompressionOptions {
+            max_height: Some(0),
+            ..Default::default()
+        },
+        Some(ResolvedVideoCodec::H264)
+    )
+    .is_err());
+    for bad_fps in [0.0, -24.0, f64::NAN, f64::INFINITY, 500.0] {
+        assert!(validate_video_options(
+            &VideoCompressionOptions {
+                fps: Some(bad_fps),
+                ..Default::default()
+            },
+            Some(ResolvedVideoCodec::H264)
+        )
+        .is_err());
+    }
+    assert!(validate_video_options(
+        &VideoCompressionOptions {
+            audio_bitrate_kbps: Some(0),
+            ..Default::default()
+        },
+        Some(ResolvedVideoCodec::H264)
+    )
+    .is_err());
+
+    // FFmpeg audio bounds
+    assert!(validate_ffmpeg_audio_options(&FfmpegAudioOptions {
+        format: FfmpegAudioFormat::Mp3,
+        bitrate_kbps: Some(0),
+        sample_rate: None,
+        channels: None,
+        effort: FfmpegAudioEffort::Balanced,
+        speech: false,
+        normalize: false,
+        strip_metadata: true,
+        prefer_smaller_output: true,
+    })
+    .is_err());
+    assert!(validate_ffmpeg_audio_options(&FfmpegAudioOptions {
+        format: FfmpegAudioFormat::Mp3,
+        bitrate_kbps: Some(128),
+        sample_rate: Some(100),
+        channels: None,
+        effort: FfmpegAudioEffort::Balanced,
+        speech: false,
+        normalize: false,
+        strip_metadata: true,
+        prefer_smaller_output: true,
+    })
+    .is_err());
+    assert!(validate_ffmpeg_audio_options(&FfmpegAudioOptions {
+        format: FfmpegAudioFormat::Mp3,
+        bitrate_kbps: Some(128),
+        sample_rate: Some(48_000),
+        channels: Some(0),
+        effort: FfmpegAudioEffort::Balanced,
+        speech: false,
+        normalize: false,
+        strip_metadata: true,
+        prefer_smaller_output: true,
+    })
+    .is_err());
+}
+
+#[test]
 fn magic_byte_sniffing_distinguishes_video_from_audio_and_images() {
     // MP4 isom brand
     assert_eq!(

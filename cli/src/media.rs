@@ -549,6 +549,16 @@ pub(crate) fn resolve_media_output_path(
     target_extension: &str,
 ) -> Result<PathBuf> {
     if in_place {
+        let input_ext = input
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        if !extensions_match_media_format(input_ext, target_extension) {
+            bail!(
+                "--in-place cannot convert {} to .{target_extension}; pass -o/--output or omit --in-place to write a sibling .{target_extension} file",
+                input.display()
+            );
+        }
         return Ok(input.to_path_buf());
     }
     if let Some(path) = output {
@@ -561,6 +571,19 @@ pub(crate) fn resolve_media_output_path(
     bail!(
         "derived output path matches input {}; pass --in-place or -o/--output explicitly",
         input.display()
+    )
+}
+
+fn extensions_match_media_format(input_ext: &str, target_ext: &str) -> bool {
+    if input_ext.eq_ignore_ascii_case(target_ext) {
+        return true;
+    }
+    matches!(
+        (
+            input_ext.to_ascii_lowercase().as_str(),
+            target_ext.to_ascii_lowercase().as_str()
+        ),
+        ("wave", "wav") | ("aac", "m4a") | ("oga", "ogg") | ("m4v", "mp4")
     )
 }
 

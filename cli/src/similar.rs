@@ -49,6 +49,7 @@ pub(crate) fn find_similar_images(
         .fingerprint(target.display().to_string())
         .with_context(|| format!("failed to fingerprint target {}", target.display()))?;
     let target_canonical = std::fs::canonicalize(target).ok();
+    let target_size = target_fp.file_size;
 
     let canonical_root = std::fs::canonicalize(dir).ok();
     let mut files: Vec<PathBuf> = WalkDir::new(dir)
@@ -58,8 +59,16 @@ pub(crate) fn find_similar_images(
         .filter(|entry| {
             crate::safety::is_safe_regular_file(entry.path(), canonical_root.as_deref())
         })
-        .map(|entry| entry.into_path())
-        .filter(|path| {
+        .filter(|entry| {
+            // Fast path: a file with a different byte size cannot be the target file (even via hardlink).
+            if entry
+                .metadata()
+                .ok()
+                .is_some_and(|m| m.len() != target_size)
+            {
+                return true;
+            }
+            let path = entry.path();
             if let (Some(ref target_canon), Ok(cand_canon)) =
                 (&target_canonical, std::fs::canonicalize(path))
             {
@@ -67,6 +76,7 @@ pub(crate) fn find_similar_images(
             }
             path != target
         })
+        .map(|entry| entry.into_path())
         .collect();
     files.sort();
 

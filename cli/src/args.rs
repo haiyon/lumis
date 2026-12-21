@@ -23,41 +23,43 @@ pub(crate) struct CompressionArgs {
     #[arg(short, long, default_value_t = 82)]
     pub(crate) quality: u8,
     /// Target output format (inferred from output extension or input format when omitted).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub(crate) format: Option<FormatArg>,
-    /// Keep original bytes when same-format output is not smaller.
-    #[arg(
-        long,
-        action = clap::ArgAction::Set,
-        default_value_t = true,
-        num_args = 0..=1,
-        default_missing_value = "true",
-        overrides_with = "no_prefer_smaller_output"
-    )]
-    pub(crate) prefer_smaller_output: bool,
-    /// Always keep re-encoded output even when it is larger than the input.
-    #[arg(long = "no-prefer-smaller-output", action = clap::ArgAction::SetTrue)]
-    pub(crate) no_prefer_smaller_output: bool,
     /// Optional long-edge resize limit in pixels.
-    #[arg(long)]
+    #[arg(long, alias = "max-dim")]
     pub(crate) max_dimension: Option<u32>,
     /// Speed vs. compression ratio preset.
-    #[arg(long, value_enum, default_value_t = EffortArg::Balanced)]
+    #[arg(short = 'e', long, value_enum, default_value_t = EffortArg::Balanced)]
     pub(crate) effort: EffortArg,
-    /// Strip non-display metadata where supported.
+    /// Always write re-encoded output even when it is larger than the input.
+    #[arg(long = "keep-larger", alias = "no-prefer-smaller-output", action = clap::ArgAction::SetTrue)]
+    pub(crate) keep_larger: bool,
+    /// Preserve image metadata (default strips non-display metadata).
+    #[arg(long = "keep-metadata", alias = "no-strip-metadata", action = clap::ArgAction::SetTrue)]
+    pub(crate) keep_metadata: bool,
+    /// Legacy boolean flag retained for backward compatibility.
     #[arg(
         long,
+        hide = true,
         action = clap::ArgAction::Set,
         default_value_t = true,
         num_args = 0..=1,
         default_missing_value = "true",
-        overrides_with = "no_strip_metadata"
+        overrides_with = "keep_larger"
+    )]
+    pub(crate) prefer_smaller_output: bool,
+    /// Legacy boolean flag retained for backward compatibility.
+    #[arg(
+        long,
+        hide = true,
+        action = clap::ArgAction::Set,
+        default_value_t = true,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        overrides_with = "keep_metadata"
     )]
     pub(crate) strip_metadata: bool,
-    /// Preserve image metadata unless selectively stripped by --strip-exif or --strip-gps.
-    #[arg(long = "no-strip-metadata", action = clap::ArgAction::SetTrue)]
-    pub(crate) no_strip_metadata: bool,
-    /// Remove EXIF metadata independently of --strip-metadata.
+    /// Remove EXIF metadata independently of --keep-metadata.
     #[arg(long, default_value_t = false)]
     pub(crate) strip_exif: bool,
     /// Remove GPS EXIF tags while retaining other EXIF fields when possible.
@@ -79,10 +81,10 @@ impl CompressionArgs {
         CompressionOptions {
             quality: self.quality,
             format: self.format.map(ImageFormat::from),
-            prefer_smaller_output: self.prefer_smaller_output && !self.no_prefer_smaller_output,
+            prefer_smaller_output: self.prefer_smaller_output && !self.keep_larger,
             max_dimension: self.max_dimension,
             effort: self.effort.into(),
-            strip_metadata: self.strip_metadata && !self.no_strip_metadata,
+            strip_metadata: self.strip_metadata && !self.keep_metadata,
             strip_exif: self.strip_exif,
             strip_gps: self.strip_gps,
             preserve_icc: self.preserve_icc,
@@ -90,6 +92,25 @@ impl CompressionArgs {
             lossy_png: self.lossy_png,
         }
     }
+}
+
+/// Shared opt-out policy flags for `audio` and `video` subcommands.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct MediaPolicyArgs {
+    /// Preserve container metadata tags (default strips non-essential tags).
+    #[arg(
+        long = "keep-metadata",
+        alias = "no-strip-metadata",
+        default_value_t = false
+    )]
+    pub(crate) keep_metadata: bool,
+    /// Always write re-encoded output even when same-format output is larger.
+    #[arg(
+        long = "keep-larger",
+        alias = "no-prefer-smaller-output",
+        default_value_t = false
+    )]
+    pub(crate) keep_larger: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -198,19 +219,20 @@ pub(crate) enum Command {
         /// Decimal digits to preserve for numeric coordinates (0..=6, default 2).
         #[arg(short, long)]
         precision: Option<u8>,
-        /// Keep original when optimized output is not smaller.
+        /// Always write the optimized SVG even if it is not smaller than the input.
+        #[arg(long = "keep-larger", alias = "no-prefer-smaller-output", action = clap::ArgAction::SetTrue)]
+        keep_larger: bool,
+        /// Legacy boolean flag retained for backward compatibility.
         #[arg(
             long,
+            hide = true,
             action = clap::ArgAction::Set,
             default_value_t = true,
             num_args = 0..=1,
             default_missing_value = "true",
-            overrides_with = "no_prefer_smaller_output"
+            overrides_with = "keep_larger"
         )]
         prefer_smaller_output: bool,
-        /// Always write the optimized SVG even if it is not smaller than the input.
-        #[arg(long = "no-prefer-smaller-output", action = clap::ArgAction::SetTrue)]
-        no_prefer_smaller_output: bool,
         /// Emit optimization result as JSON.
         #[arg(long, default_value_t = false)]
         json: bool,
@@ -270,30 +292,30 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
-    /// Compress or convert an audio file (pure-Rust built-in engine for Opus/FLAC/WAV, optional FFmpeg for MP3/AAC/OGG).
+    /// Compress or convert an audio file (built-in Opus/FLAC/WAV, optional FFmpeg for MP3/AAC/OGG).
     Audio {
         #[arg(value_name = "INPUT")]
         input: PathBuf,
         /// Destination file path (optional when --in-place or a different --format is provided).
         #[arg(short, long, value_name = "OUTPUT", conflicts_with = "in_place")]
         output: Option<PathBuf>,
-        /// Replace the input file atomically in place.
+        /// Replace the input file atomically in place (same format only).
         #[arg(short = 'i', long, default_value_t = false)]
         in_place: bool,
         /// Target audio format (inferred from output extension or defaults to opus).
-        #[arg(long, value_enum)]
+        #[arg(short = 'f', long, value_enum)]
         format: Option<AudioFormatArg>,
-        /// Target bitrate in kbps for lossy codecs (default: 96 for Opus audio, 32 for --speech).
+        /// Target bitrate in kbps for lossy codecs (default: 96 for Opus, 32 for --speech).
         #[arg(short, long)]
         bitrate: Option<u32>,
         /// Target sample rate in Hz (for example: 48000, 44100, 24000, 16000).
-        #[arg(long)]
+        #[arg(short = 'r', long)]
         sample_rate: Option<u32>,
         /// Target channel count (1 for mono, 2 for stereo).
-        #[arg(long)]
+        #[arg(short = 'c', long)]
         channels: Option<u16>,
         /// Speed vs. compression ratio preset.
-        #[arg(long, value_enum, default_value_t = AudioEffortArg::Balanced)]
+        #[arg(short = 'e', long, value_enum, default_value_t = AudioEffortArg::Balanced)]
         effort: AudioEffortArg,
         /// Optimize for voice/speech (Opus VoIP mode, mono downmix by default).
         #[arg(long, default_value_t = false)]
@@ -301,63 +323,39 @@ pub(crate) enum Command {
         /// Apply loudness/peak normalization before encoding.
         #[arg(long, default_value_t = false)]
         normalize: bool,
-        /// Strip non-essential metadata tags where supported.
-        #[arg(
-            long,
-            action = clap::ArgAction::Set,
-            default_value_t = true,
-            num_args = 0..=1,
-            default_missing_value = "true",
-            overrides_with = "no_strip_metadata"
-        )]
-        strip_metadata: bool,
-        /// Preserve audio metadata tags where supported.
-        #[arg(long = "no-strip-metadata", action = clap::ArgAction::SetTrue)]
-        no_strip_metadata: bool,
-        /// Keep original bytes when same-format output is not smaller.
-        #[arg(
-            long,
-            action = clap::ArgAction::Set,
-            default_value_t = true,
-            num_args = 0..=1,
-            default_missing_value = "true",
-            overrides_with = "no_prefer_smaller_output"
-        )]
-        prefer_smaller_output: bool,
-        /// Always keep re-encoded output even when it is larger than the input.
-        #[arg(long = "no-prefer-smaller-output", action = clap::ArgAction::SetTrue)]
-        no_prefer_smaller_output: bool,
-        /// Execution backend: auto (built-in when supported, ffmpeg fallback), builtin, or ffmpeg.
+        #[command(flatten)]
+        policy: MediaPolicyArgs,
+        /// Execution backend: auto, builtin, or ffmpeg.
         #[arg(long, value_enum, default_value_t = AudioBackendArg::Auto)]
         backend: AudioBackendArg,
         /// Emit compression result as JSON.
         #[arg(long, default_value_t = false)]
         json: bool,
     },
-    /// Compress or convert a video file (requires `ffmpeg`; supports hardware acceleration and Video-to-GIF).
+    /// Compress or convert a video file (uses `ffmpeg`; supports hardware acceleration and GIF).
     Video {
         #[arg(value_name = "INPUT")]
         input: PathBuf,
         /// Destination file path (optional when --in-place or a different --format is provided).
         #[arg(short, long, value_name = "OUTPUT", conflicts_with = "in_place")]
         output: Option<PathBuf>,
-        /// Replace the input file atomically in place.
+        /// Replace the input file atomically in place (same format only).
         #[arg(short = 'i', long, default_value_t = false)]
         in_place: bool,
         /// Target container/format (inferred from output extension or defaults to mp4).
-        #[arg(long, value_enum)]
+        #[arg(short = 'f', long, value_enum)]
         format: Option<VideoFormatArg>,
-        /// Ergonomic compression preset balancing size, speed, and quality.
-        #[arg(long, value_enum, default_value_t = VideoPresetArg::Balanced)]
+        /// Compression preset balancing size, speed, and quality.
+        #[arg(short = 'p', long, value_enum, default_value_t = VideoPresetArg::Balanced)]
         preset: VideoPresetArg,
-        /// Video codec selection (auto selects based on format and preset).
-        #[arg(long, value_enum, default_value_t = VideoCodecArg::Auto)]
+        /// Video codec override (auto selects based on format and preset).
+        #[arg(short = 'c', long, value_enum, default_value_t = VideoCodecArg::Auto)]
         codec: VideoCodecArg,
-        /// Constant Rate Factor override (lower = higher quality, typically 18..=32).
+        /// Constant Rate Factor override (lower = higher quality; 0..=51 H.264/HEVC, 0..=63 AV1/VP9).
         #[arg(long)]
         crf: Option<u8>,
         /// Maximum output height in pixels while preserving aspect ratio (never upscales).
-        #[arg(long)]
+        #[arg(long = "height", alias = "max-height")]
         max_height: Option<u32>,
         /// Target frame rate cap (for example: 30, 24, or 15 for GIF).
         #[arg(long)]
@@ -368,35 +366,11 @@ pub(crate) enum Command {
         /// Strip audio tracks from the output video.
         #[arg(long, default_value_t = false)]
         mute: bool,
-        /// Hardware acceleration mode: auto (use if available with software fallback), on, or off.
+        /// Hardware acceleration mode: auto (software fallback), on, or off.
         #[arg(long, value_enum, default_value_t = HwAccelArg::Auto)]
         hw: HwAccelArg,
-        /// Strip non-essential container metadata tags.
-        #[arg(
-            long,
-            action = clap::ArgAction::Set,
-            default_value_t = true,
-            num_args = 0..=1,
-            default_missing_value = "true",
-            overrides_with = "no_strip_metadata"
-        )]
-        strip_metadata: bool,
-        /// Preserve container metadata tags.
-        #[arg(long = "no-strip-metadata", action = clap::ArgAction::SetTrue)]
-        no_strip_metadata: bool,
-        /// Keep original bytes when same-format output is not smaller.
-        #[arg(
-            long,
-            action = clap::ArgAction::Set,
-            default_value_t = true,
-            num_args = 0..=1,
-            default_missing_value = "true",
-            overrides_with = "no_prefer_smaller_output"
-        )]
-        prefer_smaller_output: bool,
-        /// Always keep re-encoded output even when it is larger than the input.
-        #[arg(long = "no-prefer-smaller-output", action = clap::ArgAction::SetTrue)]
-        no_prefer_smaller_output: bool,
+        #[command(flatten)]
+        policy: MediaPolicyArgs,
         /// Emit compression result as JSON.
         #[arg(long, default_value_t = false)]
         json: bool,
@@ -575,6 +549,21 @@ pub(crate) fn resolve_single_output_path(
     requested_format: Option<FormatArg>,
 ) -> Result<PathBuf> {
     if in_place {
+        if let Some(format) = requested_format {
+            let target_ext = format_extension(format.into());
+            let input_ext = input
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_default();
+            let same_ext = input_ext.eq_ignore_ascii_case(target_ext)
+                || (format == FormatArg::Jpeg && input_ext.eq_ignore_ascii_case("jpeg"));
+            if !same_ext {
+                bail!(
+                    "--in-place cannot convert {} to .{target_ext}; pass -o/--output or omit --in-place to write a sibling .{target_ext} file",
+                    input.display()
+                );
+            }
+        }
         return Ok(input.to_path_buf());
     }
     if let Some(path) = output {

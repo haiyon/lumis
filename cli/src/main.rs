@@ -550,8 +550,8 @@ fn main() -> Result<()> {
             output,
             in_place,
             precision,
+            keep_larger,
             prefer_smaller_output,
-            no_prefer_smaller_output,
             json,
         } => {
             let target_output = resolve_single_output_path(&input, output, in_place, None)?;
@@ -562,7 +562,7 @@ fn main() -> Result<()> {
                         input.display().to_string(),
                         staged_output.display().to_string(),
                         precision,
-                        prefer_smaller_output && !no_prefer_smaller_output,
+                        prefer_smaller_output && !keep_larger,
                     )
                     .with_context(|| {
                         format!(
@@ -795,10 +795,7 @@ fn main() -> Result<()> {
             effort,
             speech,
             normalize,
-            strip_metadata,
-            no_strip_metadata,
-            prefer_smaller_output,
-            no_prefer_smaller_output,
+            policy,
             backend,
             json,
         } => {
@@ -813,8 +810,8 @@ fn main() -> Result<()> {
                 effort,
                 speech,
                 normalize,
-                strip_metadata: strip_metadata && !no_strip_metadata,
-                prefer_smaller_output: prefer_smaller_output && !no_prefer_smaller_output,
+                strip_metadata: !policy.keep_metadata,
+                prefer_smaller_output: !policy.keep_larger,
                 backend,
             })?;
 
@@ -864,10 +861,7 @@ fn main() -> Result<()> {
             audio_bitrate,
             mute,
             hw,
-            strip_metadata,
-            no_strip_metadata,
-            prefer_smaller_output,
-            no_prefer_smaller_output,
+            policy,
             json,
         } => {
             let result = run_video_compression(VideoCommandConfig {
@@ -883,8 +877,8 @@ fn main() -> Result<()> {
                 audio_bitrate,
                 mute,
                 hw,
-                strip_metadata: strip_metadata && !no_strip_metadata,
-                prefer_smaller_output: prefer_smaller_output && !no_prefer_smaller_output,
+                strip_metadata: !policy.keep_metadata,
+                prefer_smaller_output: !policy.keep_larger,
             })?;
 
             if json {

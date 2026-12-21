@@ -19,7 +19,10 @@ pub use sniff::{
     VideoSignature,
 };
 pub use toolchain::{missing_ffmpeg_error, FfmpegToolchain, ResolvedVideoCodec};
-pub use transcode::{compress_video_to_path, resolve_video_codec, transcode_audio_ffmpeg_to_path};
+pub use transcode::{
+    compress_video_to_path, resolve_video_codec, transcode_audio_ffmpeg_to_path,
+    validate_ffmpeg_audio_options, validate_video_options,
+};
 pub use types::{
     AudioTrackInfo, FfmpegAudioEffort, FfmpegAudioFormat, FfmpegAudioOptions, FfmpegAudioResult,
     FfprobeMetadata, HwAccelMode, VideoCapabilities, VideoCodec, VideoCompressionOptions,

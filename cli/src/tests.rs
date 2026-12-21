@@ -19,12 +19,12 @@ fn compression_args_keeps_metadata_switches_distinct() {
     let args = CompressionArgs {
         quality: 82,
         format: Some(FormatArg::Webp),
-        prefer_smaller_output: true,
-        no_prefer_smaller_output: false,
         max_dimension: Some(2560),
         effort: EffortArg::Balanced,
+        keep_larger: false,
+        keep_metadata: false,
+        prefer_smaller_output: true,
         strip_metadata: false,
-        no_strip_metadata: false,
         strip_exif: true,
         strip_gps: true,
         preserve_icc: true,
@@ -76,6 +76,12 @@ fn resolve_single_output_path_supports_explicit_in_place_and_format_derivation()
     );
     assert!(resolve_single_output_path(input, None, false, Some(FormatArg::Png)).is_err());
     assert!(resolve_single_output_path(input, None, false, None).is_err());
+    // Reject --in-place cross-format conversion, allow same-format --in-place
+    assert!(resolve_single_output_path(input, None, true, Some(FormatArg::Webp)).is_err());
+    assert_eq!(
+        resolve_single_output_path(input, None, true, Some(FormatArg::Png)).unwrap(),
+        PathBuf::from("photos/hero.png")
+    );
 }
 
 #[test]
@@ -648,6 +654,94 @@ fn media_kind_classification_and_output_path_resolution() {
         resolve_media_output_path(Path::new("audio/voice.opus"), None, true, "opus").unwrap(),
         PathBuf::from("audio/voice.opus")
     );
+    // Reject cross-format --in-place, allow equivalent media extensions (m4v -> mp4, aac -> m4a)
+    assert!(resolve_media_output_path(Path::new("audio/voice.wav"), None, true, "opus").is_err());
+    assert!(resolve_media_output_path(Path::new("video/clip.mov"), None, true, "mp4").is_err());
+    assert_eq!(
+        resolve_media_output_path(Path::new("video/clip.m4v"), None, true, "mp4").unwrap(),
+        PathBuf::from("video/clip.m4v")
+    );
+    assert_eq!(
+        resolve_media_output_path(Path::new("audio/track.aac"), None, true, "m4a").unwrap(),
+        PathBuf::from("audio/track.aac")
+    );
+}
+
+#[test]
+fn cli_supports_concise_short_flags_and_policy_overrides() {
+    let audio = Cli::try_parse_from([
+        "lumis",
+        "audio",
+        "voice.wav",
+        "-f",
+        "opus",
+        "-b",
+        "48",
+        "-r",
+        "24000",
+        "-c",
+        "1",
+        "-e",
+        "best",
+        "--keep-metadata",
+        "--keep-larger",
+    ])
+    .unwrap();
+    match audio.command {
+        Command::Audio {
+            format,
+            bitrate,
+            sample_rate,
+            channels,
+            effort,
+            policy,
+            ..
+        } => {
+            assert_eq!(format, Some(crate::args::AudioFormatArg::Opus));
+            assert_eq!(bitrate, Some(48));
+            assert_eq!(sample_rate, Some(24_000));
+            assert_eq!(channels, Some(1));
+            assert_eq!(effort, crate::args::AudioEffortArg::Best);
+            assert!(policy.keep_metadata);
+            assert!(policy.keep_larger);
+        }
+        _ => panic!("expected Audio command"),
+    }
+
+    let video = Cli::try_parse_from([
+        "lumis",
+        "video",
+        "demo.mov",
+        "-f",
+        "mp4",
+        "-p",
+        "small",
+        "-c",
+        "hevc",
+        "--height",
+        "720",
+        "--keep-metadata",
+        "--keep-larger",
+    ])
+    .unwrap();
+    match video.command {
+        Command::Video {
+            format,
+            preset,
+            codec,
+            max_height,
+            policy,
+            ..
+        } => {
+            assert_eq!(format, Some(crate::args::VideoFormatArg::Mp4));
+            assert_eq!(preset, crate::args::VideoPresetArg::Small);
+            assert_eq!(codec, crate::args::VideoCodecArg::Hevc);
+            assert_eq!(max_height, Some(720));
+            assert!(policy.keep_metadata);
+            assert!(policy.keep_larger);
+        }
+        _ => panic!("expected Video command"),
+    }
 }
 
 #[test]

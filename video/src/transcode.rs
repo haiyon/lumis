@@ -21,6 +21,7 @@ pub fn transcode_audio_ffmpeg_to_path(
     staged_output: &Path,
     options: &FfmpegAudioOptions,
 ) -> Result<FfmpegAudioResult, VideoError> {
+    validate_ffmpeg_audio_options(options)?;
     let original_size = validate_video_input(input)?;
     let ffmpeg = toolchain
         .ffmpeg_binary()
@@ -136,6 +137,16 @@ pub fn compress_video_to_path(
     staged_output: &Path,
     options: &VideoCompressionOptions,
 ) -> Result<VideoCompressionResult, VideoError> {
+    let resolved_codec = if options.format == VideoFormat::Gif {
+        None
+    } else {
+        Some(resolve_video_codec(
+            options.format,
+            options.preset,
+            options.codec,
+        )?)
+    };
+    validate_video_options(options, resolved_codec)?;
     let original_size = validate_video_input(input)?;
     let ffmpeg = toolchain
         .ffmpeg_binary()
@@ -172,7 +183,7 @@ pub fn compress_video_to_path(
         });
     }
 
-    let resolved_codec = resolve_video_codec(options.format, options.preset, options.codec)?;
+    let resolved_codec = resolved_codec.expect("non-GIF format always resolves a video codec");
     let hw_candidate = match options.hw {
         HwAccelMode::Off => None,
         HwAccelMode::Auto => toolchain
@@ -336,7 +347,10 @@ fn run_ffmpeg_video(
 
     let mut filters = Vec::new();
     if let Some(max_h) = max_height {
-        filters.push(format!("scale=-2:'min({max_h},ih)':flags=lanczos"));
+        // Always round height down to an even number so yuv420p encoders accept odd-height sources.
+        filters.push(format!(
+            "scale=-2:'trunc(min({max_h},ih)/2)*2':flags=lanczos"
+        ));
     } else {
         filters.push("scale=trunc(iw/2)*2:trunc(ih/2)*2".to_string());
     }
@@ -447,7 +461,7 @@ fn run_ffmpeg_gif(
     let fps = options.fps.unwrap_or(15.0);
     let max_h = options.max_height.unwrap_or(480);
     let filter = format!(
-        "fps={fps},scale=-2:'min({max_h},ih)':flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=sierra2_4a"
+        "fps={fps},scale=-2:'trunc(min({max_h},ih)/2)*2':flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=sierra2_4a"
     );
 
     let mut cmd = Command::new(ffmpeg);
@@ -462,6 +476,72 @@ fn run_ffmpeg_gif(
             "ffmpeg GIF conversion failed: {}",
             summarize_stderr(&output.stderr)
         )));
+    }
+    Ok(())
+}
+
+/// Validates FFmpeg audio transcode parameters before spawning a subprocess.
+pub fn validate_ffmpeg_audio_options(options: &FfmpegAudioOptions) -> Result<(), VideoError> {
+    if let Some(kbps) = options.bitrate_kbps {
+        if !(8..=1536).contains(&kbps) {
+            return Err(VideoError::InvalidInput(format!(
+                "audio bitrate must be between 8 and 1536 kbps (got {kbps})"
+            )));
+        }
+    }
+    if let Some(sr) = options.sample_rate {
+        if !(8_000..=384_000).contains(&sr) {
+            return Err(VideoError::InvalidInput(format!(
+                "sample rate must be between 8000 and 384000 Hz (got {sr})"
+            )));
+        }
+    }
+    if let Some(ch) = options.channels {
+        if !(1..=8).contains(&ch) {
+            return Err(VideoError::InvalidInput(format!(
+                "channel count must be between 1 and 8 (got {ch})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validates video compression parameters before spawning `ffmpeg`.
+pub fn validate_video_options(
+    options: &VideoCompressionOptions,
+    resolved_codec: Option<ResolvedVideoCodec>,
+) -> Result<(), VideoError> {
+    if let Some(crf) = options.crf {
+        let max_crf = match resolved_codec {
+            Some(ResolvedVideoCodec::Av1 | ResolvedVideoCodec::Vp9) => 63,
+            _ => 51,
+        };
+        if crf > max_crf {
+            return Err(VideoError::InvalidInput(format!(
+                "CRF must be in 0..={max_crf} for the selected codec (got {crf})"
+            )));
+        }
+    }
+    if let Some(max_h) = options.max_height {
+        if !(16..=8640).contains(&max_h) {
+            return Err(VideoError::InvalidInput(format!(
+                "target height must be between 16 and 8640 pixels (got {max_h})"
+            )));
+        }
+    }
+    if let Some(fps) = options.fps {
+        if !fps.is_finite() || fps <= 0.0 || fps > 240.0 {
+            return Err(VideoError::InvalidInput(format!(
+                "fps must be finite and within (0, 240] (got {fps})"
+            )));
+        }
+    }
+    if let Some(kbps) = options.audio_bitrate_kbps {
+        if !(8..=1536).contains(&kbps) {
+            return Err(VideoError::InvalidInput(format!(
+                "audio bitrate must be between 8 and 1536 kbps (got {kbps})"
+            )));
+        }
     }
     Ok(())
 }
