@@ -1,6 +1,7 @@
 mod args;
 mod batch;
 mod dedupe;
+mod media;
 mod output;
 mod safety;
 mod similar;
@@ -18,12 +19,17 @@ use crate::batch::{
     validate_batch_directory_boundaries, BatchDestination, BatchItemReport, BatchReport,
 };
 use crate::dedupe::scan_duplicates;
+use crate::media::{
+    classify_media_kind, inspect_audio_dual_layer, inspect_video_dual_layer, run_audio_compression,
+    run_video_compression, AudioCommandConfig, MediaKind, VideoCommandConfig,
+};
 use crate::output::{
     format_byte_count, format_label, print_metrics, print_metrics_with_indent, AnalyzeJsonOutput,
     CompareJsonOutput, CompressJsonOutput, FingerprintJsonOutput, InfoJsonOutput,
     InspectJsonOutput, PaletteJsonOutput, PaletteSwatchJson, SvgJsonOutput,
 };
 use crate::similar::find_similar_images;
+use lumis_video::FfmpegToolchain;
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -37,6 +43,8 @@ fn main() -> Result<()> {
                 .iter()
                 .map(|format| format_label(*format).to_string())
                 .collect();
+            let audio_builtin = lumis_audio::capabilities();
+            let ffmpeg = FfmpegToolchain::detect();
 
             if json {
                 let payload = InfoJsonOutput {
@@ -51,6 +59,8 @@ fn main() -> Result<()> {
                     max_image_height: caps.max_image_height,
                     max_image_pixels: caps.max_image_pixels,
                     max_webp_dimension: caps.max_webp_dimension,
+                    audio_builtin,
+                    ffmpeg,
                 };
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else {
@@ -60,14 +70,32 @@ fn main() -> Result<()> {
                     std::env::consts::OS,
                     std::env::consts::ARCH
                 );
-                println!("Formats: {}", formats.join(", "));
+                println!("Image Formats: {}", formats.join(", "));
+                println!(
+                    "Audio (built-in): encode [{}] | decode [{}]",
+                    audio_builtin.encode_formats.join(", "),
+                    audio_builtin.decode_formats.join(", ")
+                );
+                if ffmpeg.available {
+                    let ver = ffmpeg.ffmpeg_version.as_deref().unwrap_or("detected");
+                    let hw = if ffmpeg.hw_encoders.is_empty() {
+                        "software only".to_string()
+                    } else {
+                        format!("hw: {}", ffmpeg.hw_encoders.join(", "))
+                    };
+                    println!("FFmpeg: {ver} ({hw})");
+                } else {
+                    println!(
+                        "FFmpeg: not found (optional; install ffmpeg for video & MP3/AAC/OGG audio)"
+                    );
+                }
                 println!(
                     "Workers: {} default (max {})",
                     safety::default_worker_count(),
                     safety::HARD_MAX_WORKERS
                 );
                 println!(
-                    "Limits: {} max input, {}x{} max dimensions ({} WebP), {}M max pixels",
+                    "Limits: {} max image input, {}x{} max dimensions ({} WebP), {}M max pixels",
                     format_byte_count(caps.max_input_bytes as i64),
                     caps.max_image_width,
                     caps.max_image_height,
@@ -80,88 +108,166 @@ fn main() -> Result<()> {
             input,
             palette,
             colors,
+            deep,
             json,
-        } => {
-            let inspection = optimizer
-                .analyze_and_fingerprint(input.display().to_string())
-                .with_context(|| format!("failed to inspect {}", input.display()))?;
-            let swatches = if palette {
-                let extracted = optimizer
-                    .extract_palette(input.display().to_string(), Some(colors))
-                    .with_context(|| {
-                        format!("failed to extract palette from {}", input.display())
-                    })?;
-                Some(
-                    extracted
-                        .swatches
-                        .into_iter()
-                        .map(|s| PaletteSwatchJson {
-                            hex: s.hex,
-                            r: s.r,
-                            g: s.g,
-                            b: s.b,
-                            coverage: s.coverage,
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            } else {
-                None
-            };
-
-            if json {
-                let payload = InspectJsonOutput {
-                    input: inspection.metadata.input_path,
-                    format: format_label(inspection.metadata.detected_format).to_string(),
-                    file_size: inspection.metadata.file_size,
-                    width: inspection.metadata.width,
-                    height: inspection.metadata.height,
-                    has_alpha: inspection.metadata.has_alpha,
-                    sha256: inspection.sha256,
-                    dhash: inspection.dhash,
-                    dominant_color: inspection.dominant_color,
-                    palette: swatches,
-                };
-                println!("{}", serde_json::to_string_pretty(&payload)?);
-            } else {
-                println!("Input: {}", inspection.metadata.input_path);
-                println!(
-                    "Format: {}",
-                    format_label(inspection.metadata.detected_format)
-                );
-                println!("Size: {} bytes", inspection.metadata.file_size);
-                println!(
-                    "Dimensions: {}x{}",
-                    inspection.metadata.width, inspection.metadata.height
-                );
-                println!(
-                    "Alpha: {}",
-                    if inspection.metadata.has_alpha {
-                        "yes"
-                    } else {
-                        "no"
+        } => match classify_media_kind(&input) {
+            MediaKind::Audio => {
+                let report = inspect_audio_dual_layer(&input, deep)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    println!("Input: {}", report.input);
+                    println!("Type: audio (probe: {})", report.probe_backend);
+                    println!("Container: {}", report.container);
+                    println!("Codec: {}", report.codec);
+                    println!("Size: {} bytes", report.file_size);
+                    if let Some(duration) = report.duration_seconds {
+                        println!("Duration: {duration:.2}s");
                     }
-                );
-                println!("SHA-256: {}", inspection.sha256);
-                println!("dHash: {}", inspection.dhash);
-                if let Some(color) = inspection.dominant_color {
-                    println!("Dominant Color: {color}");
+                    if let Some(sr) = report.sample_rate {
+                        println!("Sample Rate: {sr} Hz");
+                    }
+                    if let Some(ch) = report.channels {
+                        if let Some(layout) = &report.channel_layout {
+                            println!("Channels: {ch} ({layout})");
+                        } else {
+                            println!("Channels: {ch}");
+                        }
+                    }
+                    if let Some(bps) = report.bits_per_sample {
+                        println!("Bit Depth: {bps}-bit");
+                    }
+                    if let Some(kbps) = report.bitrate_kbps {
+                        println!("Bitrate: {kbps} kbps");
+                    }
+                    println!("SHA-256: {}", report.sha256);
                 }
-                if let Some(swatches) = swatches {
-                    println!("Palette:");
-                    for (index, swatch) in swatches.iter().enumerate() {
-                        println!(
-                            "  {}. {}  rgb({}, {}, {})  ({:.1}%)",
-                            index + 1,
-                            swatch.hex,
-                            swatch.r,
-                            swatch.g,
-                            swatch.b,
-                            swatch.coverage * 100.0
-                        );
+            }
+            MediaKind::Video => {
+                let report = inspect_video_dual_layer(&input, deep)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    println!("Input: {}", report.input);
+                    println!("Type: video (probe: {})", report.probe_backend);
+                    println!("Container: {}", report.container);
+                    println!("Size: {} bytes", report.file_size);
+                    if let Some(duration) = report.duration_seconds {
+                        println!("Duration: {duration:.2}s");
+                    }
+                    if let Some(kbps) = report.bitrate_kbps {
+                        println!("Bitrate: {kbps} kbps");
+                    }
+                    if let Some(v) = &report.video {
+                        let dims = match (v.width, v.height) {
+                            (Some(w), Some(h)) => format!(" {w}x{h}"),
+                            _ => String::new(),
+                        };
+                        let fps = v.fps.map(|f| format!(" @ {f:.2} fps")).unwrap_or_default();
+                        let pix = v
+                            .pixel_format
+                            .as_deref()
+                            .map(|p| format!(" ({p})"))
+                            .unwrap_or_default();
+                        println!("Video: {}{dims}{fps}{pix}", v.codec);
+                    }
+                    if let Some(a) = &report.audio {
+                        let sr = a
+                            .sample_rate
+                            .map(|r| format!(" {r} Hz"))
+                            .unwrap_or_default();
+                        let ch = a.channels.map(|c| format!(" {c}ch")).unwrap_or_default();
+                        let br = a
+                            .bitrate_kbps
+                            .map(|b| format!(" {b} kbps"))
+                            .unwrap_or_default();
+                        println!("Audio: {}{sr}{ch}{br}", a.codec);
+                    }
+                    println!("SHA-256: {}", report.sha256);
+                }
+            }
+            MediaKind::Image => {
+                let inspection = optimizer
+                    .analyze_and_fingerprint(input.display().to_string())
+                    .with_context(|| format!("failed to inspect {}", input.display()))?;
+                let swatches = if palette {
+                    let extracted = optimizer
+                        .extract_palette(input.display().to_string(), Some(colors))
+                        .with_context(|| {
+                            format!("failed to extract palette from {}", input.display())
+                        })?;
+                    Some(
+                        extracted
+                            .swatches
+                            .into_iter()
+                            .map(|s| PaletteSwatchJson {
+                                hex: s.hex,
+                                r: s.r,
+                                g: s.g,
+                                b: s.b,
+                                coverage: s.coverage,
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                } else {
+                    None
+                };
+
+                if json {
+                    let payload = InspectJsonOutput {
+                        input: inspection.metadata.input_path,
+                        format: format_label(inspection.metadata.detected_format).to_string(),
+                        file_size: inspection.metadata.file_size,
+                        width: inspection.metadata.width,
+                        height: inspection.metadata.height,
+                        has_alpha: inspection.metadata.has_alpha,
+                        sha256: inspection.sha256,
+                        dhash: inspection.dhash,
+                        dominant_color: inspection.dominant_color,
+                        palette: swatches,
+                    };
+                    println!("{}", serde_json::to_string_pretty(&payload)?);
+                } else {
+                    println!("Input: {}", inspection.metadata.input_path);
+                    println!(
+                        "Format: {}",
+                        format_label(inspection.metadata.detected_format)
+                    );
+                    println!("Size: {} bytes", inspection.metadata.file_size);
+                    println!(
+                        "Dimensions: {}x{}",
+                        inspection.metadata.width, inspection.metadata.height
+                    );
+                    println!(
+                        "Alpha: {}",
+                        if inspection.metadata.has_alpha {
+                            "yes"
+                        } else {
+                            "no"
+                        }
+                    );
+                    println!("SHA-256: {}", inspection.sha256);
+                    println!("dHash: {}", inspection.dhash);
+                    if let Some(color) = inspection.dominant_color {
+                        println!("Dominant Color: {color}");
+                    }
+                    if let Some(swatches) = swatches {
+                        println!("Palette:");
+                        for (index, swatch) in swatches.iter().enumerate() {
+                            println!(
+                                "  {}. {}  rgb({}, {}, {})  ({:.1}%)",
+                                index + 1,
+                                swatch.hex,
+                                swatch.r,
+                                swatch.g,
+                                swatch.b,
+                                swatch.coverage * 100.0
+                            );
+                        }
                     }
                 }
             }
-        }
+        },
         Command::Analyze { input, json } => {
             let metadata = optimizer
                 .analyze(input.display().to_string())
@@ -676,6 +782,137 @@ fn main() -> Result<()> {
                 if !report.failures.is_empty() {
                     eprintln!("Failed to inspect {} file(s).", report.failures.len());
                 }
+            }
+        }
+        Command::Audio {
+            input,
+            output,
+            in_place,
+            format,
+            bitrate,
+            sample_rate,
+            channels,
+            effort,
+            speech,
+            normalize,
+            strip_metadata,
+            no_strip_metadata,
+            prefer_smaller_output,
+            no_prefer_smaller_output,
+            backend,
+            json,
+        } => {
+            let result = run_audio_compression(AudioCommandConfig {
+                input,
+                output,
+                in_place,
+                format,
+                bitrate,
+                sample_rate,
+                channels,
+                effort,
+                speech,
+                normalize,
+                strip_metadata: strip_metadata && !no_strip_metadata,
+                prefer_smaller_output: prefer_smaller_output && !no_prefer_smaller_output,
+                backend,
+            })?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("Input: {}", result.input);
+                println!("Output: {}", result.output);
+                println!("Backend: {}", result.backend);
+                println!("Format: {}", result.format);
+                println!("Original: {} bytes", result.original_size);
+                println!("Optimized: {} bytes", result.optimized_size);
+                if let Some(sr) = result.sample_rate {
+                    if let Some(ch) = result.channels {
+                        println!("Audio: {sr} Hz, {ch} ch");
+                    } else {
+                        println!("Sample Rate: {sr} Hz");
+                    }
+                }
+                if let Some(dur) = result.duration_seconds {
+                    println!("Duration: {dur:.2}s");
+                }
+                println!(
+                    "Savings: {} bytes ({:.2}%)",
+                    result.savings_bytes, result.savings_percent
+                );
+                println!(
+                    "Result: {}",
+                    if result.skipped_because_larger {
+                        "kept original because optimized output was larger"
+                    } else {
+                        "optimized output written"
+                    }
+                );
+            }
+        }
+        Command::Video {
+            input,
+            output,
+            in_place,
+            format,
+            preset,
+            codec,
+            crf,
+            max_height,
+            fps,
+            audio_bitrate,
+            mute,
+            hw,
+            strip_metadata,
+            no_strip_metadata,
+            prefer_smaller_output,
+            no_prefer_smaller_output,
+            json,
+        } => {
+            let result = run_video_compression(VideoCommandConfig {
+                input,
+                output,
+                in_place,
+                format,
+                preset,
+                codec,
+                crf,
+                max_height,
+                fps,
+                audio_bitrate,
+                mute,
+                hw,
+                strip_metadata: strip_metadata && !no_strip_metadata,
+                prefer_smaller_output: prefer_smaller_output && !no_prefer_smaller_output,
+            })?;
+
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("Input: {}", result.input);
+                println!("Output: {}", result.output);
+                println!(
+                    "Backend: {} ({}{})",
+                    result.backend,
+                    result.encoder,
+                    if result.hw_accelerated { ", hw" } else { "" }
+                );
+                println!("Format: {}", result.format);
+                println!("Original: {} bytes", result.original_size);
+                println!("Optimized: {} bytes", result.optimized_size);
+                println!(
+                    "Savings: {} bytes ({:.2}%)",
+                    result.savings_bytes, result.savings_percent
+                );
+                println!(
+                    "Result: {}",
+                    if result.skipped_because_larger {
+                        "kept original because optimized output was larger"
+                    } else {
+                        "optimized output written"
+                    }
+                );
             }
         }
     }

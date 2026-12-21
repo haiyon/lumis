@@ -522,3 +522,361 @@ fn is_safe_regular_file_rejects_symlinks() {
         Some(&canonical_root)
     ));
 }
+
+fn write_synthetic_wav(path: &Path) {
+    let sample_rate: u32 = 48_000;
+    let channels: u16 = 2;
+    let bits_per_sample: u16 = 16;
+    let frames: u32 = sample_rate; // 1.0 second
+    let data_len = frames * u32::from(channels) * u32::from(bits_per_sample / 8);
+    let byte_rate = sample_rate * u32::from(channels) * u32::from(bits_per_sample / 8);
+    let block_align = channels * (bits_per_sample / 8);
+
+    let mut bytes = Vec::with_capacity(44 + data_len as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVE");
+    bytes.extend_from_slice(b"fmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    bytes.extend_from_slice(&channels.to_le_bytes());
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&byte_rate.to_le_bytes());
+    bytes.extend_from_slice(&block_align.to_le_bytes());
+    bytes.extend_from_slice(&bits_per_sample.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+
+    for i in 0..frames {
+        let t = i as f64 / f64::from(sample_rate);
+        let sample = ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 12_000.0) as i16;
+        bytes.extend_from_slice(&sample.to_le_bytes());
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn cli_parses_audio_video_and_deep_inspect_commands() {
+    assert!(matches!(
+        Cli::try_parse_from(["lumis", "inspect", "clip.mp4", "--deep", "--json"])
+            .unwrap()
+            .command,
+        Command::Inspect {
+            deep: true,
+            json: true,
+            ..
+        }
+    ));
+
+    assert!(matches!(
+        Cli::try_parse_from([
+            "lumis",
+            "audio",
+            "voice.wav",
+            "--format",
+            "opus",
+            "--speech",
+            "--bitrate",
+            "32",
+            "--backend",
+            "builtin",
+            "--json",
+        ])
+        .unwrap()
+        .command,
+        Command::Audio {
+            speech: true,
+            bitrate: Some(32),
+            backend: crate::args::AudioBackendArg::Builtin,
+            json: true,
+            ..
+        }
+    ));
+
+    assert!(matches!(
+        Cli::try_parse_from([
+            "lumis",
+            "video",
+            "demo.mov",
+            "--preset",
+            "web",
+            "--codec",
+            "h264",
+            "--hw",
+            "auto",
+            "--max-height",
+            "720",
+            "--mute",
+            "--json",
+        ])
+        .unwrap()
+        .command,
+        Command::Video {
+            preset: crate::args::VideoPresetArg::Web,
+            codec: crate::args::VideoCodecArg::H264,
+            hw: crate::args::HwAccelArg::Auto,
+            max_height: Some(720),
+            mute: true,
+            json: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn media_kind_classification_and_output_path_resolution() {
+    use crate::media::{classify_media_kind, resolve_media_output_path, MediaKind};
+
+    assert_eq!(classify_media_kind(Path::new("song.wav")), MediaKind::Audio);
+    assert_eq!(
+        classify_media_kind(Path::new("podcast.opus")),
+        MediaKind::Audio
+    );
+    assert_eq!(classify_media_kind(Path::new("clip.mp4")), MediaKind::Video);
+    assert_eq!(
+        classify_media_kind(Path::new("screen.mov")),
+        MediaKind::Video
+    );
+    assert_eq!(classify_media_kind(Path::new("hero.png")), MediaKind::Image);
+
+    let derived =
+        resolve_media_output_path(Path::new("audio/voice.wav"), None, false, "opus").unwrap();
+    assert_eq!(derived, PathBuf::from("audio/voice.opus"));
+    assert!(resolve_media_output_path(Path::new("audio/voice.opus"), None, false, "opus").is_err());
+    assert_eq!(
+        resolve_media_output_path(Path::new("audio/voice.opus"), None, true, "opus").unwrap(),
+        PathBuf::from("audio/voice.opus")
+    );
+}
+
+#[test]
+fn audio_builtin_wav_to_opus_flac_and_inspect_dual_layer() {
+    use crate::args::{AudioBackendArg, AudioEffortArg, AudioFormatArg};
+    use crate::media::{inspect_audio_dual_layer, run_audio_compression, AudioCommandConfig};
+
+    let temp_dir = TempDir::new().unwrap();
+    let wav_path = temp_dir.path().join("tone.wav");
+    write_synthetic_wav(&wav_path);
+
+    // Built-in probe of WAV
+    let wav_info = inspect_audio_dual_layer(&wav_path, false).unwrap();
+    assert_eq!(wav_info.media_type, "audio");
+    assert_eq!(wav_info.probe_backend, "builtin");
+    assert_eq!(wav_info.sample_rate, Some(48_000));
+    assert_eq!(wav_info.channels, Some(2));
+
+    // Built-in WAV -> Opus (speech mode)
+    let opus_path = temp_dir.path().join("tone.opus");
+    let opus_res = run_audio_compression(AudioCommandConfig {
+        input: wav_path.clone(),
+        output: Some(opus_path.clone()),
+        in_place: false,
+        format: Some(AudioFormatArg::Opus),
+        bitrate: Some(32),
+        sample_rate: None,
+        channels: None,
+        effort: AudioEffortArg::Balanced,
+        speech: true,
+        normalize: true,
+        strip_metadata: true,
+        prefer_smaller_output: true,
+        backend: AudioBackendArg::Builtin,
+    })
+    .unwrap();
+    assert_eq!(opus_res.backend, "builtin");
+    assert_eq!(opus_res.format, "Opus");
+    assert!(opus_res.optimized_size < opus_res.original_size);
+    assert_eq!(opus_res.channels, Some(1));
+
+    let opus_info = inspect_audio_dual_layer(&opus_path, false).unwrap();
+    assert_eq!(opus_info.codec, "Opus");
+
+    // Built-in WAV -> FLAC
+    let flac_path = temp_dir.path().join("tone.flac");
+    let flac_res = run_audio_compression(AudioCommandConfig {
+        input: wav_path.clone(),
+        output: Some(flac_path.clone()),
+        in_place: false,
+        format: Some(AudioFormatArg::Flac),
+        bitrate: None,
+        sample_rate: None,
+        channels: None,
+        effort: AudioEffortArg::Balanced,
+        speech: false,
+        normalize: false,
+        strip_metadata: true,
+        prefer_smaller_output: true,
+        backend: AudioBackendArg::Builtin,
+    })
+    .unwrap();
+    assert_eq!(flac_res.backend, "builtin");
+    assert_eq!(flac_res.format, "FLAC");
+    assert!(flac_res.optimized_size < flac_res.original_size);
+
+    let flac_info = inspect_audio_dual_layer(&flac_path, false).unwrap();
+    assert_eq!(flac_info.codec, "FLAC");
+
+    // Built-in backend rejects MP3 clearly
+    let mp3_err = run_audio_compression(AudioCommandConfig {
+        input: wav_path,
+        output: Some(temp_dir.path().join("tone.mp3")),
+        in_place: false,
+        format: Some(AudioFormatArg::Mp3),
+        bitrate: None,
+        sample_rate: None,
+        channels: None,
+        effort: AudioEffortArg::Balanced,
+        speech: false,
+        normalize: false,
+        strip_metadata: true,
+        prefer_smaller_output: true,
+        backend: AudioBackendArg::Builtin,
+    });
+    assert!(mp3_err.is_err());
+}
+
+#[test]
+fn ffmpeg_dual_layer_video_inspect_compression_and_mp3_audio() {
+    use crate::args::{
+        AudioBackendArg, AudioEffortArg, AudioFormatArg, HwAccelArg, VideoCodecArg, VideoFormatArg,
+        VideoPresetArg,
+    };
+    use crate::media::{
+        inspect_video_dual_layer, run_audio_compression, run_video_compression, AudioCommandConfig,
+        VideoCommandConfig,
+    };
+    use lumis_video::FfmpegToolchain;
+
+    let toolchain = FfmpegToolchain::detect();
+    if !toolchain.available {
+        return;
+    }
+
+    let temp_dir = TempDir::new().unwrap();
+    let ffmpeg = toolchain.ffmpeg_binary().unwrap();
+
+    // Synthesize a 1-second 320x240 MP4 with audio using ffmpeg.
+    let mp4_path = temp_dir.path().join("sample.mp4");
+    let gen = std::process::Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=1:size=320x240:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+        ])
+        .arg(&mp4_path)
+        .output()
+        .unwrap();
+    assert!(
+        gen.status.success(),
+        "failed to generate synthetic mp4: {}",
+        String::from_utf8_lossy(&gen.stderr)
+    );
+
+    // Fast-path inspect (builtin MP4 container probe)
+    let fast_info = inspect_video_dual_layer(&mp4_path, false).unwrap();
+    assert_eq!(fast_info.media_type, "video");
+    assert_eq!(fast_info.probe_backend, "builtin");
+    assert!(fast_info.video.is_some());
+
+    // Deep inspect (builtin + ffprobe)
+    let deep_info = inspect_video_dual_layer(&mp4_path, true).unwrap();
+    assert_eq!(deep_info.probe_backend, "builtin+ffprobe");
+    let vtrack = deep_info.video.unwrap();
+    assert_eq!(vtrack.width, Some(320));
+    assert_eq!(vtrack.height, Some(240));
+    assert!(vtrack.fps.is_some());
+
+    // Video compression (MP4 web preset with auto HW acceleration + fallback)
+    let out_mp4 = temp_dir.path().join("sample_web.mp4");
+    let video_res = run_video_compression(VideoCommandConfig {
+        input: mp4_path.clone(),
+        output: Some(out_mp4.clone()),
+        in_place: false,
+        format: Some(VideoFormatArg::Mp4),
+        preset: VideoPresetArg::Web,
+        codec: VideoCodecArg::Auto,
+        crf: None,
+        max_height: Some(240),
+        fps: None,
+        audio_bitrate: None,
+        mute: false,
+        hw: HwAccelArg::Auto,
+        strip_metadata: true,
+        prefer_smaller_output: false,
+    })
+    .unwrap();
+    assert_eq!(video_res.backend, "ffmpeg");
+    assert_eq!(video_res.format, "MP4");
+    assert!(out_mp4.is_file());
+    assert!(video_res.optimized_size > 0);
+
+    // Video-to-GIF palette-optimized export
+    let out_gif = temp_dir.path().join("sample.gif");
+    let gif_res = run_video_compression(VideoCommandConfig {
+        input: mp4_path,
+        output: Some(out_gif.clone()),
+        in_place: false,
+        format: Some(VideoFormatArg::Gif),
+        preset: VideoPresetArg::Web,
+        codec: VideoCodecArg::Auto,
+        crf: None,
+        max_height: Some(160),
+        fps: Some(10.0),
+        audio_bitrate: None,
+        mute: false,
+        hw: HwAccelArg::Off,
+        strip_metadata: true,
+        prefer_smaller_output: false,
+    })
+    .unwrap();
+    assert_eq!(gif_res.format, "GIF");
+    assert_eq!(gif_res.encoder, "gif(palettegen+paletteuse)");
+    assert!(out_gif.is_file());
+    assert!(gif_res.optimized_size > 0);
+
+    // Audio MP3 via auto backend -> routes to ffmpeg
+    let wav_path = temp_dir.path().join("tone.wav");
+    write_synthetic_wav(&wav_path);
+    let mp3_path = temp_dir.path().join("tone.mp3");
+    let mp3_res = run_audio_compression(AudioCommandConfig {
+        input: wav_path,
+        output: Some(mp3_path.clone()),
+        in_place: false,
+        format: Some(AudioFormatArg::Mp3),
+        bitrate: Some(128),
+        sample_rate: None,
+        channels: None,
+        effort: AudioEffortArg::Balanced,
+        speech: false,
+        normalize: false,
+        strip_metadata: true,
+        prefer_smaller_output: true,
+        backend: AudioBackendArg::Auto,
+    })
+    .unwrap();
+    assert_eq!(mp3_res.backend, "ffmpeg");
+    assert_eq!(mp3_res.format, "MP3");
+    assert!(mp3_path.is_file());
+    assert!(mp3_res.optimized_size < mp3_res.original_size);
+    // Verify symmetric metadata backfill for ffmpeg audio backend
+    assert_eq!(mp3_res.sample_rate, Some(48_000));
+    assert_eq!(mp3_res.channels, Some(2));
+    assert!(mp3_res.duration_seconds.unwrap_or(0.0) > 0.9);
+}

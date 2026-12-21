@@ -1,8 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
+  "audio",
   "cli",
   "image",
+  "video",
 ]
 exclude = []
 

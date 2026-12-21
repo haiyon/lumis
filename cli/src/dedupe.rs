@@ -63,6 +63,81 @@ pub(crate) fn scan_duplicates(
 
     let pool = crate::safety::build_bounded_thread_pool(workers, files.len(), "dedupe")?;
 
+    // Fast path for `--exact-only`: group by file size first so unique-sized files require zero
+    // disk reads or hashing, and hash size-collision candidates with pure streaming SHA-256
+    // (skipping image decoding entirely).
+    if exact_only {
+        let mut by_size: std::collections::HashMap<u64, Vec<PathBuf>> =
+            std::collections::HashMap::with_capacity(files.len());
+        let mut scanned_files = 0usize;
+        let mut failures = Vec::new();
+        for path in files {
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) => {
+                    scanned_files += 1;
+                    by_size.entry(meta.len()).or_default().push(path);
+                }
+                Err(err) => failures.push(format!("{}: {err}", path.display())),
+            }
+        }
+
+        let candidates: Vec<(u64, PathBuf)> = by_size
+            .into_iter()
+            .filter(|(_, group)| group.len() > 1)
+            .flat_map(|(size, group)| group.into_iter().map(move |p| (size, p)))
+            .collect();
+
+        let hashed: Vec<std::result::Result<(String, u64, String), String>> = pool.install(|| {
+            candidates
+                .par_iter()
+                .map(|(size, path)| {
+                    lumis_video::sha256_file(path)
+                        .map(|sha| (sha, *size, path.display().to_string()))
+                        .map_err(|err| format!("{}: {err}", path.display()))
+                })
+                .collect()
+        });
+
+        let mut by_sha: BTreeMap<String, (u64, Vec<String>)> = BTreeMap::new();
+        for item in hashed {
+            match item {
+                Ok((sha, size, path_str)) => {
+                    by_sha
+                        .entry(sha)
+                        .or_insert_with(|| (size, Vec::new()))
+                        .1
+                        .push(path_str);
+                }
+                Err(err) => failures.push(err),
+            }
+        }
+
+        let mut exact_duplicate_groups = Vec::new();
+        let mut total_reclaimable_bytes = 0_u64;
+        for (sha256, (file_size, mut paths)) in by_sha {
+            if paths.len() > 1 {
+                let reclaimable = file_size.saturating_mul((paths.len() - 1) as u64);
+                total_reclaimable_bytes = total_reclaimable_bytes.saturating_add(reclaimable);
+                paths.sort();
+                exact_duplicate_groups.push(ExactDuplicateGroup {
+                    sha256,
+                    file_size,
+                    reclaimable_bytes: reclaimable,
+                    files: paths,
+                });
+            }
+        }
+
+        return Ok(DedupeReport {
+            scanned_files,
+            exact_duplicate_groups,
+            total_reclaimable_bytes,
+            total_reclaimable_human: format_byte_count(total_reclaimable_bytes as i64),
+            similar_pairs: Vec::new(),
+            failures,
+        });
+    }
+
     let results: Vec<std::result::Result<AssetFingerprint, String>> = pool.install(|| {
         files
             .par_iter()

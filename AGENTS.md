@@ -2,8 +2,10 @@
 
 ## Architecture & Scope
 
-- `image/` (`lumis_image`): Platform-agnostic Rust media engine for JPEG, PNG, WebP, AVIF, GIF, and SVG optimization, probing, perceptual fingerprinting, palette extraction, and UniFFI FFI bindings (Swift, Kotlin, Python).
-- `cli/` (`lumis`): Cross-platform CLI (`macOS`, `Linux`, `Windows`) built on `lumis_image` with modular source layout under `cli/src/`.
+- `image/` (`lumis_image`): Platform-agnostic Rust image engine for JPEG, PNG, WebP, AVIF, GIF, and SVG optimization, probing, perceptual fingerprinting, palette extraction, and UniFFI FFI bindings (Swift, Kotlin, Python).
+- `audio/` (`lumis_audio`): Pure-Rust, zero-external-dependency audio magic-byte sniffing, probing, decoding, resampling, and compression (Opus, FLAC, WAV).
+- `video/` (`lumis_video`): Pure-Rust video container sniffing and probing (MP4/MOV/MKV/WebM) plus optional runtime `ffmpeg`/`ffprobe` discovery, hardware encoder orchestration, video compression, Video-to-GIF, and extended audio transcoding.
+- `cli/` (`lumis`): Cross-platform CLI (`macOS`, `Linux`, `Windows`) built over `lumis_image`, `lumis_audio`, and `lumis_video`.
 - `scripts/`: Standalone, product-agnostic installation, release packaging, and UniFFI/XCFramework build scripts.
 
 ## Engineering Standards

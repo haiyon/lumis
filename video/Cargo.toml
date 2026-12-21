@@ -1,0 +1,21 @@
+[package]
+name = "lumis_video"
+description = "Cross-platform video container probing and optional FFmpeg/FFprobe orchestration engine"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[lib]
+name = "lumis_video"
+path = "src/lib.rs"
+
+[dependencies]
+mp4parse = "0.17.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+symphonia = { version = "0.5.5", features = ["mkv", "isomp4", "aac", "mp3", "vorbis", "flac", "pcm", "alac"] }
+thiserror = "2.0"
+
+[dev-dependencies]
+tempfile = "3.27"

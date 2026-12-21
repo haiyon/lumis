@@ -1,4 +1,6 @@
+use lumis_audio::AudioCapabilities;
 use lumis_image::ImageFormat;
+use lumis_video::FfmpegToolchain;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -14,6 +16,8 @@ pub(crate) struct InfoJsonOutput {
     pub(crate) max_image_height: u32,
     pub(crate) max_image_pixels: u64,
     pub(crate) max_webp_dimension: u32,
+    pub(crate) audio_builtin: AudioCapabilities,
+    pub(crate) ffmpeg: FfmpegToolchain,
 }
 
 #[derive(Serialize)]

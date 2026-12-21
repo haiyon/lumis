@@ -7,14 +7,17 @@ Cross-platform Rust media processing engine and command-line tool.
 ```bash
 cargo run -p lumis -- info
 cargo run -p lumis -- inspect photo.png --palette --colors 5
+cargo run -p lumis -- inspect clip.mp4 --deep
 cargo run -p lumis -- compress photo.png --format webp --quality 82
+cargo run -p lumis -- audio voice.wav --format opus --speech
+cargo run -p lumis -- video demo.mov --preset web --hw auto
 cargo run -p lumis -- compare photo.png photo.webp --json
 cargo run -p lumis -- batch ./assets/*.png --output-dir ./out --format avif --dry-run
 cargo run -p lumis -- svg icon.svg --in-place --precision 2
 cargo run -p lumis -- dedupe ./library --threshold 5 --json
 ```
 
-See [cli/README.md](cli/README.md) for full CLI documentation and [image/README.md](image/README.md) for engine capabilities and UniFFI bindings.
+See [cli/README.md](cli/README.md) for full CLI documentation, [image/README.md](image/README.md) for image engine capabilities and UniFFI bindings, [audio/README.md](audio/README.md) for the pure-Rust audio engine, and [video/README.md](video/README.md) for video container probing and FFmpeg orchestration.
 
 ## Local Installation
 

@@ -169,23 +169,28 @@ fn process_batch_item(
         };
     }
 
-    let metadata = match optimizer.analyze(input.clone()) {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            return BatchItemReport::Failure {
-                input,
-                error: error.to_string(),
-            };
+    let target_path = match (destination, options.format) {
+        (BatchDestination::InPlace, _) => input_path.clone(),
+        (BatchDestination::Directory(output_dir), Some(requested_format)) => {
+            batch_target_path(output_dir, &entry.output_stem, requested_format)
         }
-    };
-
-    let target_format =
-        resolved_batch_output_format(metadata.detected_format, metadata.has_alpha, options.format);
-    let target_path = match destination {
-        BatchDestination::Directory(output_dir) => {
+        (BatchDestination::Directory(output_dir), None) => {
+            let metadata = match optimizer.analyze(input.clone()) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    return BatchItemReport::Failure {
+                        input,
+                        error: error.to_string(),
+                    };
+                }
+            };
+            let target_format = resolved_batch_output_format(
+                metadata.detected_format,
+                metadata.has_alpha,
+                options.format,
+            );
             batch_target_path(output_dir, &entry.output_stem, target_format)
         }
-        BatchDestination::InPlace => input_path.clone(),
     };
 
     let final_output = target_path.display().to_string();

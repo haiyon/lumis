@@ -100,16 +100,19 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
-    /// Inspect an image in a single pass (metadata, SHA-256, dHash, dominant color, optional palette).
+    /// Inspect an image, audio, or video file in a single pass.
     Inspect {
         #[arg(value_name = "INPUT")]
         input: PathBuf,
-        /// Also extract a multi-color perceptual palette.
+        /// Also extract a multi-color perceptual palette (for images).
         #[arg(long, default_value_t = false)]
         palette: bool,
         /// Maximum palette colors when --palette is enabled (1..=16, default 6).
         #[arg(short, long, default_value_t = 6)]
         colors: u32,
+        /// Force deep container/stream inspection via `ffprobe` for audio and video files.
+        #[arg(long, default_value_t = false)]
+        deep: bool,
         /// Emit inspection result as JSON.
         #[arg(long, default_value_t = false)]
         json: bool,
@@ -267,6 +270,137 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = false)]
         json: bool,
     },
+    /// Compress or convert an audio file (pure-Rust built-in engine for Opus/FLAC/WAV, optional FFmpeg for MP3/AAC/OGG).
+    Audio {
+        #[arg(value_name = "INPUT")]
+        input: PathBuf,
+        /// Destination file path (optional when --in-place or a different --format is provided).
+        #[arg(short, long, value_name = "OUTPUT", conflicts_with = "in_place")]
+        output: Option<PathBuf>,
+        /// Replace the input file atomically in place.
+        #[arg(short = 'i', long, default_value_t = false)]
+        in_place: bool,
+        /// Target audio format (inferred from output extension or defaults to opus).
+        #[arg(long, value_enum)]
+        format: Option<AudioFormatArg>,
+        /// Target bitrate in kbps for lossy codecs (default: 96 for Opus audio, 32 for --speech).
+        #[arg(short, long)]
+        bitrate: Option<u32>,
+        /// Target sample rate in Hz (for example: 48000, 44100, 24000, 16000).
+        #[arg(long)]
+        sample_rate: Option<u32>,
+        /// Target channel count (1 for mono, 2 for stereo).
+        #[arg(long)]
+        channels: Option<u16>,
+        /// Speed vs. compression ratio preset.
+        #[arg(long, value_enum, default_value_t = AudioEffortArg::Balanced)]
+        effort: AudioEffortArg,
+        /// Optimize for voice/speech (Opus VoIP mode, mono downmix by default).
+        #[arg(long, default_value_t = false)]
+        speech: bool,
+        /// Apply loudness/peak normalization before encoding.
+        #[arg(long, default_value_t = false)]
+        normalize: bool,
+        /// Strip non-essential metadata tags where supported.
+        #[arg(
+            long,
+            action = clap::ArgAction::Set,
+            default_value_t = true,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            overrides_with = "no_strip_metadata"
+        )]
+        strip_metadata: bool,
+        /// Preserve audio metadata tags where supported.
+        #[arg(long = "no-strip-metadata", action = clap::ArgAction::SetTrue)]
+        no_strip_metadata: bool,
+        /// Keep original bytes when same-format output is not smaller.
+        #[arg(
+            long,
+            action = clap::ArgAction::Set,
+            default_value_t = true,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            overrides_with = "no_prefer_smaller_output"
+        )]
+        prefer_smaller_output: bool,
+        /// Always keep re-encoded output even when it is larger than the input.
+        #[arg(long = "no-prefer-smaller-output", action = clap::ArgAction::SetTrue)]
+        no_prefer_smaller_output: bool,
+        /// Execution backend: auto (built-in when supported, ffmpeg fallback), builtin, or ffmpeg.
+        #[arg(long, value_enum, default_value_t = AudioBackendArg::Auto)]
+        backend: AudioBackendArg,
+        /// Emit compression result as JSON.
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Compress or convert a video file (requires `ffmpeg`; supports hardware acceleration and Video-to-GIF).
+    Video {
+        #[arg(value_name = "INPUT")]
+        input: PathBuf,
+        /// Destination file path (optional when --in-place or a different --format is provided).
+        #[arg(short, long, value_name = "OUTPUT", conflicts_with = "in_place")]
+        output: Option<PathBuf>,
+        /// Replace the input file atomically in place.
+        #[arg(short = 'i', long, default_value_t = false)]
+        in_place: bool,
+        /// Target container/format (inferred from output extension or defaults to mp4).
+        #[arg(long, value_enum)]
+        format: Option<VideoFormatArg>,
+        /// Ergonomic compression preset balancing size, speed, and quality.
+        #[arg(long, value_enum, default_value_t = VideoPresetArg::Balanced)]
+        preset: VideoPresetArg,
+        /// Video codec selection (auto selects based on format and preset).
+        #[arg(long, value_enum, default_value_t = VideoCodecArg::Auto)]
+        codec: VideoCodecArg,
+        /// Constant Rate Factor override (lower = higher quality, typically 18..=32).
+        #[arg(long)]
+        crf: Option<u8>,
+        /// Maximum output height in pixels while preserving aspect ratio (never upscales).
+        #[arg(long)]
+        max_height: Option<u32>,
+        /// Target frame rate cap (for example: 30, 24, or 15 for GIF).
+        #[arg(long)]
+        fps: Option<f64>,
+        /// Target audio track bitrate in kbps (default depends on preset).
+        #[arg(long)]
+        audio_bitrate: Option<u32>,
+        /// Strip audio tracks from the output video.
+        #[arg(long, default_value_t = false)]
+        mute: bool,
+        /// Hardware acceleration mode: auto (use if available with software fallback), on, or off.
+        #[arg(long, value_enum, default_value_t = HwAccelArg::Auto)]
+        hw: HwAccelArg,
+        /// Strip non-essential container metadata tags.
+        #[arg(
+            long,
+            action = clap::ArgAction::Set,
+            default_value_t = true,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            overrides_with = "no_strip_metadata"
+        )]
+        strip_metadata: bool,
+        /// Preserve container metadata tags.
+        #[arg(long = "no-strip-metadata", action = clap::ArgAction::SetTrue)]
+        no_strip_metadata: bool,
+        /// Keep original bytes when same-format output is not smaller.
+        #[arg(
+            long,
+            action = clap::ArgAction::Set,
+            default_value_t = true,
+            num_args = 0..=1,
+            default_missing_value = "true",
+            overrides_with = "no_prefer_smaller_output"
+        )]
+        prefer_smaller_output: bool,
+        /// Always keep re-encoded output even when it is larger than the input.
+        #[arg(long = "no-prefer-smaller-output", action = clap::ArgAction::SetTrue)]
+        no_prefer_smaller_output: bool,
+        /// Emit compression result as JSON.
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
@@ -283,6 +417,132 @@ pub(crate) enum EffortArg {
     Fast,
     Balanced,
     Best,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum AudioFormatArg {
+    Opus,
+    Flac,
+    Wav,
+    Mp3,
+    Aac,
+    Ogg,
+}
+
+impl AudioFormatArg {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            AudioFormatArg::Opus => "Opus",
+            AudioFormatArg::Flac => "FLAC",
+            AudioFormatArg::Wav => "WAV",
+            AudioFormatArg::Mp3 => "MP3",
+            AudioFormatArg::Aac => "AAC",
+            AudioFormatArg::Ogg => "OGG",
+        }
+    }
+
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            AudioFormatArg::Opus => "opus",
+            AudioFormatArg::Flac => "flac",
+            AudioFormatArg::Wav => "wav",
+            AudioFormatArg::Mp3 => "mp3",
+            AudioFormatArg::Aac => "m4a",
+            AudioFormatArg::Ogg => "ogg",
+        }
+    }
+
+    pub(crate) fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().as_str() {
+            "opus" => Some(AudioFormatArg::Opus),
+            "flac" => Some(AudioFormatArg::Flac),
+            "wav" | "wave" => Some(AudioFormatArg::Wav),
+            "mp3" => Some(AudioFormatArg::Mp3),
+            "aac" | "m4a" => Some(AudioFormatArg::Aac),
+            "ogg" | "oga" => Some(AudioFormatArg::Ogg),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum AudioEffortArg {
+    Fast,
+    Balanced,
+    Best,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum AudioBackendArg {
+    Auto,
+    Builtin,
+    Ffmpeg,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum VideoFormatArg {
+    Mp4,
+    Webm,
+    Mkv,
+    Mov,
+    Gif,
+}
+
+impl VideoFormatArg {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            VideoFormatArg::Mp4 => "MP4",
+            VideoFormatArg::Webm => "WebM",
+            VideoFormatArg::Mkv => "MKV",
+            VideoFormatArg::Mov => "MOV",
+            VideoFormatArg::Gif => "GIF",
+        }
+    }
+
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            VideoFormatArg::Mp4 => "mp4",
+            VideoFormatArg::Webm => "webm",
+            VideoFormatArg::Mkv => "mkv",
+            VideoFormatArg::Mov => "mov",
+            VideoFormatArg::Gif => "gif",
+        }
+    }
+
+    pub(crate) fn from_extension(ext: &str) -> Option<Self> {
+        match ext.to_ascii_lowercase().as_str() {
+            "mp4" | "m4v" => Some(VideoFormatArg::Mp4),
+            "webm" => Some(VideoFormatArg::Webm),
+            "mkv" => Some(VideoFormatArg::Mkv),
+            "mov" => Some(VideoFormatArg::Mov),
+            "gif" => Some(VideoFormatArg::Gif),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum VideoPresetArg {
+    Web,
+    Balanced,
+    Small,
+    Archive,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum VideoCodecArg {
+    Auto,
+    H264,
+    Hevc,
+    Av1,
+    Vp9,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum, PartialEq, Eq)]
+pub(crate) enum HwAccelArg {
+    Auto,
+    On,
+    Off,
 }
 
 impl From<FormatArg> for ImageFormat {
