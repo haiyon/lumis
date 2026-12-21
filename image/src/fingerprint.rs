@@ -1,4 +1,3 @@
-use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -234,9 +233,12 @@ pub(crate) fn sha256_bytes_hex(bytes: &[u8]) -> String {
 }
 
 fn encode_hex(bytes: &[u8]) -> String {
-    let mut hex = String::with_capacity(bytes.len() * 2);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = Vec::with_capacity(bytes.len() * 2);
     for &byte in bytes {
-        let _ = write!(&mut hex, "{byte:02x}");
+        out.push(HEX[(byte >> 4) as usize]);
+        out.push(HEX[(byte & 0x0f) as usize]);
     }
-    hex
+    // SAFETY: `HEX` contains only valid ASCII hex digits.
+    unsafe { String::from_utf8_unchecked(out) }
 }

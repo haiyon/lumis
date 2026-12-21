@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::OnceLock;
 
 use image::imageops::FilterType;
 use image::{metadata::Orientation, DynamicImage, GenericImageView};
@@ -6,6 +7,19 @@ use image::{metadata::Orientation, DynamicImage, GenericImageView};
 use crate::api::{ColorPaletteResult, LumisError, PaletteSwatch};
 use crate::formats::validate_input_path;
 use crate::input::inspect_input;
+
+fn radial_weights() -> &'static [f64; 64 * 64] {
+    static WEIGHTS: OnceLock<[f64; 64 * 64]> = OnceLock::new();
+    WEIGHTS.get_or_init(|| {
+        let mut table = [0.0_f64; 64 * 64];
+        for (idx, slot) in table.iter_mut().enumerate() {
+            let px = (idx % 64) as f64 / 63.0 - 0.5;
+            let py = (idx / 64) as f64 / 63.0 - 0.5;
+            *slot = 1.15 - 0.3 * (px * px + py * py).sqrt();
+        }
+        table
+    })
+}
 
 pub(crate) fn extract_palette_file(
     input_path: String,
@@ -108,6 +122,7 @@ pub(crate) fn extract_palette_from_image(
 
     // Deterministic, zero-SipHash quantization into 5-bit RGB cells (max 64*64 = 4096 pixels).
     let mut raw_cells: Vec<(u32, f64, f64, f64, f64)> = Vec::with_capacity(64 * 64);
+    let weights = radial_weights();
 
     for (idx_px, pixel) in sample.pixels().enumerate() {
         let [r, g, b, a] = pixel.0;
@@ -119,12 +134,8 @@ pub(crate) fn extract_palette_from_image(
         let gf = f64::from(g);
         let bf = f64::from(b);
 
-        let px = (idx_px % 64) as f64 / 63.0 - 0.5;
-        let py = (idx_px / 64) as f64 / 63.0 - 0.5;
-        let radial = 1.15 - 0.3 * (px * px + py * py).sqrt();
-
         let key = ((u32::from(r) >> 3) << 10) | ((u32::from(g) >> 3) << 5) | (u32::from(b) >> 3);
-        let w = alpha * radial;
+        let w = alpha * weights[idx_px];
         raw_cells.push((key, w, rf * w, gf * w, bf * w));
     }
 
@@ -170,20 +181,21 @@ pub(crate) fn extract_palette_from_image(
         centers.push((first.l, first.a, first.b));
     }
 
+    // Incremental O(K * P) k-means++ initialization: each step only measures against the newest center.
+    let mut min_d2 = vec![f64::INFINITY; points.len()];
     while centers.len() < cluster_k {
+        let (cl, ca, cb) = *centers.last().unwrap();
         let mut best_idx = 0;
         let mut best_score = -1.0;
         for (i, pt) in points.iter().enumerate() {
-            let min_d2 = centers
-                .iter()
-                .map(|&(cl, ca, cb)| {
-                    let dl = pt.l - cl;
-                    let da = pt.a - ca;
-                    let db = pt.b - cb;
-                    dl * dl + da * da + db * db
-                })
-                .fold(f64::INFINITY, f64::min);
-            let score = min_d2 * pt.weight;
+            let dl = pt.l - cl;
+            let da = pt.a - ca;
+            let db = pt.b - cb;
+            let d2 = dl * dl + da * da + db * db;
+            if d2 < min_d2[i] {
+                min_d2[i] = d2;
+            }
+            let score = min_d2[i] * pt.weight;
             if score > best_score {
                 best_score = score;
                 best_idx = i;

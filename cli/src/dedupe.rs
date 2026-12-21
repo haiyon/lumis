@@ -138,11 +138,12 @@ pub(crate) fn scan_duplicates(
         });
     }
 
+    let optimizer = Optimizer::new();
     let results: Vec<std::result::Result<AssetFingerprint, String>> = pool.install(|| {
         files
             .par_iter()
             .map(|path| {
-                Optimizer::new()
+                optimizer
                     .fingerprint(path.display().to_string())
                     .map_err(|error| format!("{}: {error}", path.display()))
             })

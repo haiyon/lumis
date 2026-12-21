@@ -125,11 +125,10 @@ pub(crate) fn resample_audio(
         vec![Vec::with_capacity(expected_out_frames + delay + chunk_size); ch];
 
     let mut offset = 0usize;
+    let mut slice_refs: Vec<&[f32]> = Vec::with_capacity(ch);
     while offset + chunk_size <= frames {
-        let slice_refs: Vec<&[f32]> = planar
-            .iter()
-            .map(|c| &c[offset..offset + chunk_size])
-            .collect();
+        slice_refs.clear();
+        slice_refs.extend(planar.iter().map(|c| &c[offset..offset + chunk_size]));
         let processed = resampler
             .process(&slice_refs, None)
             .map_err(|err| AudioError::Encode(format!("resampling failed: {err}")))?;
@@ -140,9 +139,10 @@ pub(crate) fn resample_audio(
     }
 
     if offset < frames {
-        let partial_refs: Vec<&[f32]> = planar.iter().map(|c| &c[offset..]).collect();
+        slice_refs.clear();
+        slice_refs.extend(planar.iter().map(|c| &c[offset..]));
         let processed = resampler
-            .process_partial(Some(&partial_refs), None)
+            .process_partial(Some(&slice_refs), None)
             .map_err(|err| AudioError::Encode(format!("resampling tail failed: {err}")))?;
         for (c, data) in processed.into_iter().enumerate() {
             out_planar[c].extend_from_slice(&data);

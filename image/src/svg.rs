@@ -312,12 +312,12 @@ fn minify_tag(raw_tag: &str, precision: u8, in_text: bool) -> String {
     out.push_str(tag_name);
 
     for (name, value, quote) in parse_attributes(attr_str) {
-        if should_drop_attribute(&name, &value, in_text) {
+        if should_drop_attribute(name, value, in_text) {
             continue;
         }
-        let optimized_val = optimize_attribute_value(&name, &value, precision);
+        let optimized_val = optimize_attribute_value(name, value, precision);
         out.push(' ');
-        out.push_str(&name);
+        out.push_str(name);
         out.push('=');
         out.push(quote);
         out.push_str(&optimized_val);
@@ -332,7 +332,7 @@ fn minify_tag(raw_tag: &str, precision: u8, in_text: bool) -> String {
     out
 }
 
-fn parse_attributes(mut s: &str) -> Vec<(String, String, char)> {
+fn parse_attributes(mut s: &str) -> Vec<(&str, &str, char)> {
     let mut attrs = Vec::new();
     while !s.is_empty() {
         s = s.trim_start();
@@ -342,7 +342,7 @@ fn parse_attributes(mut s: &str) -> Vec<(String, String, char)> {
         let Some(eq_idx) = s.find('=') else {
             break;
         };
-        let name = s[..eq_idx].trim().to_string();
+        let name = s[..eq_idx].trim();
         s = s[eq_idx + 1..].trim_start();
 
         let mut chars = s.chars();
@@ -353,7 +353,7 @@ fn parse_attributes(mut s: &str) -> Vec<(String, String, char)> {
         let Some(close_idx) = rest.find(quote) else {
             break;
         };
-        let value = rest[..close_idx].to_string();
+        let value = &rest[..close_idx];
         s = &rest[close_idx + quote.len_utf8()..];
         attrs.push((name, value, quote));
     }
@@ -404,14 +404,22 @@ fn optimize_attribute_value(name: &str, value: &str, precision: u8) -> String {
 fn shorten_hex_color(value: &str) -> String {
     let bytes = value.as_bytes();
     if bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit()) {
-        let lower: Vec<u8> = bytes[1..].iter().map(u8::to_ascii_lowercase).collect();
+        let lower = [
+            bytes[1].to_ascii_lowercase(),
+            bytes[2].to_ascii_lowercase(),
+            bytes[3].to_ascii_lowercase(),
+            bytes[4].to_ascii_lowercase(),
+            bytes[5].to_ascii_lowercase(),
+            bytes[6].to_ascii_lowercase(),
+        ];
         if lower[0] == lower[1] && lower[2] == lower[3] && lower[4] == lower[5] {
-            return format!(
-                "#{}{}{}",
-                lower[0] as char, lower[2] as char, lower[4] as char
-            );
+            let short = [b'#', lower[0], lower[2], lower[4]];
+            return std::str::from_utf8(&short).unwrap_or(value).to_string();
         }
-        return format!("#{}", std::str::from_utf8(&lower).unwrap_or(&value[1..]));
+        let full = [
+            b'#', lower[0], lower[1], lower[2], lower[3], lower[4], lower[5],
+        ];
+        return std::str::from_utf8(&full).unwrap_or(value).to_string();
     }
     value.to_string()
 }
@@ -544,6 +552,13 @@ fn format_rounded(value: f64, precision: u8) -> String {
 }
 
 fn collapse_empty_containers(input: &str) -> String {
+    if !input.contains("<g></g>")
+        && !input.contains("<defs></defs>")
+        && !input.contains("<g/>")
+        && !input.contains("<defs/>")
+    {
+        return input.to_string();
+    }
     let mut current = input.to_string();
     loop {
         let next = current

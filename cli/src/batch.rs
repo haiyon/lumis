@@ -106,10 +106,13 @@ pub(crate) fn run_batch(
     include_metrics: bool,
 ) -> Result<Vec<BatchItemReport>> {
     let pool = crate::safety::build_bounded_thread_pool(workers, entries.len(), "batch")?;
+    let optimizer = Optimizer::new();
     Ok(pool.install(|| {
         entries
             .par_iter()
-            .map(|entry| process_batch_item(entry, destination, &options, include_metrics))
+            .map(|entry| {
+                process_batch_item(&optimizer, entry, destination, &options, include_metrics)
+            })
             .collect()
     }))
 }
@@ -121,12 +124,12 @@ fn is_svg_path(path: &Path) -> bool {
 }
 
 fn process_batch_item(
+    optimizer: &Optimizer,
     entry: &BatchEntry,
     destination: &BatchDestination,
     options: &CompressionOptions,
     include_metrics: bool,
 ) -> BatchItemReport {
-    let optimizer = Optimizer::new();
     let input_path = &entry.input_path;
     let input = input_path.display().to_string();
 
