@@ -12,3 +12,8 @@ exclude = []
 version = "0.1.1"
 edition = "2021"
 authors = ["Shen <ihaiyon@gmail.com>"]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"

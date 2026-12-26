@@ -426,6 +426,7 @@ generate_swift_bindings() {
     run_with_target_env "$host_target" \
       cargo run --locked --manifest-path "$CORE_MANIFEST" \
         --target "$host_target" \
+        --features cli \
         --bin uniffi-bindgen generate \
         --library "$TARGET_DIR/${host_target}/release/liblumis_image.dylib" \
         --language swift \

@@ -9,14 +9,18 @@ authors.workspace = true
 crate-type = ["cdylib", "staticlib", "lib"]
 path = "src/lib.rs"
 
+[features]
+default = []
+cli = ["uniffi/cli"]
+
 [dependencies]
-uniffi = { version = "0.31.0", features = ["cli"] }
-oxipng = "10.2"
+uniffi = "0.31.0"
+oxipng = { version = "10.2", default-features = false, features = ["parallel", "zopfli"] }
 rayon = "1.12"
 rgb = "0.8"
 webp = "0.3.1"
 thiserror = "2.0"
-image = { version = "0.25", features = ["avif-native"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "avif-native"] }
 mp4parse = "0.17.0"
 img-parts = "0.4.2"
 little_exif = "0.6.23"
@@ -36,4 +40,4 @@ tempfile = "3.27"
 [[bin]]
 name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
-required-features = ["uniffi/cli"]
+required-features = ["cli"]
