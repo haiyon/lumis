@@ -1058,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "lumis"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1075,7 +1075,7 @@ dependencies = [
 
 [[package]]
 name = "lumis_audio"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "flacenc",
  "hound",
@@ -1090,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "lumis_image"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "image",
  "img-parts",
@@ -1110,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "lumis_video"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "mp4parse",
  "serde",
