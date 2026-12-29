@@ -79,8 +79,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-GENERATED_SWIFT_DIR="$PACKAGE_DIR/Sources/LumisImage"
-FFI_INCLUDE_DIR="$PACKAGE_DIR/Sources/LumisImageFFI/include"
+GENERATED_SWIFT_DIR="$PACKAGE_DIR/Sources"
 ARTIFACTS_DIR="$PACKAGE_DIR/Artifacts"
 XCFRAMEWORK_PATH="$ARTIFACTS_DIR/LumisImageFFI.xcframework"
 DAV1D_XCFRAMEWORK_PATH="$ARTIFACTS_DIR/Dav1dFFI.xcframework"
@@ -151,7 +150,7 @@ trap cleanup_on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-mkdir -p "$GENERATED_SWIFT_DIR" "$FFI_INCLUDE_DIR" "$ARTIFACTS_DIR"
+mkdir -p "$GENERATED_SWIFT_DIR" "$ARTIFACTS_DIR"
 
 clang_target_for_rust_target() {
   case "$1" in
@@ -614,20 +613,16 @@ publish_generation_transactionally() {
 
   install -m 0644 "$TEMP_GEN/LumisImage.swift" "$stage/LumisImage.swift"
   install -m 0644 "$TEMP_GEN/LumisImageFFI.h" "$stage/LumisImageFFI.h"
-  install -m 0644 "$TEMP_GEN/LumisImageFFI.h" "$stage/ffi_LumisImageFFI.h"
   install -m 0644 "$TEMP_GEN/LumisImageFFI.modulemap" "$stage/LumisImageFFI.modulemap"
-  install -m 0644 "$TEMP_GEN/LumisImageFFI.modulemap" "$stage/module.modulemap"
   cp -R "$STAGED_XCFRAMEWORK" "$stage/LumisImageFFI.xcframework"
   cp -R "$STAGED_DAV1D_XCFRAMEWORK" "$stage/Dav1dFFI.xcframework"
 
   local pairs=(
     "$stage/LumisImage.swift|$GENERATED_SWIFT_DIR/LumisImage.swift|$backup/0"
     "$stage/LumisImageFFI.h|$GENERATED_SWIFT_DIR/LumisImageFFI.h|$backup/1"
-    "$stage/ffi_LumisImageFFI.h|$FFI_INCLUDE_DIR/LumisImageFFI.h|$backup/2"
-    "$stage/LumisImageFFI.modulemap|$GENERATED_SWIFT_DIR/LumisImageFFI.modulemap|$backup/3"
-    "$stage/module.modulemap|$FFI_INCLUDE_DIR/module.modulemap|$backup/4"
-    "$stage/LumisImageFFI.xcframework|$XCFRAMEWORK_PATH|$backup/5"
-    "$stage/Dav1dFFI.xcframework|$DAV1D_XCFRAMEWORK_PATH|$backup/6"
+    "$stage/LumisImageFFI.modulemap|$GENERATED_SWIFT_DIR/LumisImageFFI.modulemap|$backup/2"
+    "$stage/LumisImageFFI.xcframework|$XCFRAMEWORK_PATH|$backup/3"
+    "$stage/Dav1dFFI.xcframework|$DAV1D_XCFRAMEWORK_PATH|$backup/4"
   )
 
   local pair src dst bak

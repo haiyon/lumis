@@ -124,7 +124,7 @@ jobs:
             cp "target/${triple}/release/liblumis_image.dylib" "$stage/liblumis_image.dylib"
             install_name_tool -id "@rpath/liblumis_image.dylib" "$stage/liblumis_image.dylib"
             cp "target/${triple}/release/liblumis_image.a" "$stage/liblumis_image.a"
-            cp "dist/LumisImage/Sources/LumisImage/LumisImageFFI.h" "$stage/LumisImageFFI.h"
+            cp "dist/LumisImage/Sources/LumisImageFFI.h" "$stage/LumisImageFFI.h"
             tar -czf "$OUT_DIR/$archive" -C "$stage" liblumis_image.dylib liblumis_image.a LumisImageFFI.h
             rm -rf "$stage"
             write_sha256 "$archive"
@@ -158,7 +158,7 @@ jobs:
           write_sha256 "Dav1dFFI-${VERSION}.xcframework.zip"
 
           tar -czf "$OUT_DIR/LumisImage-swift-${VERSION}.tar.gz" \
-            -C "dist/LumisImage/Sources/LumisImage" \
+            -C "dist/LumisImage/Sources" \
             LumisImage.swift LumisImageFFI.h LumisImageFFI.modulemap
           write_sha256 "LumisImage-swift-${VERSION}.tar.gz"
 

@@ -46,7 +46,7 @@ Multi-platform releases (macOS, Linux, Windows) are built and published via `.gi
 ./scripts/build_xcframework.sh --package-dir /path/to/SwiftPackage
 ```
 
-Defaults to `${LUMIS_SWIFT_PACKAGE_DIR:-dist/LumisImage}`. Pass `--include-ios` for iOS device/simulator slices, or `--reuse-cache` to reuse Cargo and `dav1d` build caches.
+Defaults to `${LUMIS_SWIFT_PACKAGE_DIR:-dist/LumisImage}`, writing generated Swift bindings directly to `<package-dir>/Sources/` and XCFrameworks to `<package-dir>/Artifacts/`. Pass `--include-ios` for iOS device/simulator slices, or `--reuse-cache` to reuse Cargo and `dav1d` build caches.
 
 ## Validation
 
