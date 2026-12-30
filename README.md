@@ -33,7 +33,7 @@ Installs to `${PREFIX:-$HOME/.local}/bin/lumis`. Pass `--prefix <dir>` to custom
 ./scripts/release_cli.sh --out-dir dist/cli
 ```
 
-On macOS, `--arch all` packages `darwin-arm64`, `darwin-x86_64`, and `darwin-universal` archives. On Linux, `--arch host` packages the host architecture (`linux-x86_64` or `linux-arm64`). Pass `--upload-r2` to publish archives, checksums, and `latest.json` to Cloudflare R2, and `--upload` to publish to GitHub Releases as the fallback mirror.
+On macOS, `--arch all` packages `darwin-arm64`, `darwin-x86_64`, and `darwin-universal` archives. On Linux, `--arch host` packages the host architecture (`linux-x86_64` or `linux-arm64`). Pass `--upload-r2` to publish archives, checksums, and `latest.json` to Cloudflare R2, and `--upload` to publish to GitHub Releases as the fallback mirror (unchanged remote objects are skipped automatically; pass `--force-upload` to overwrite).
 
 Multi-platform releases (macOS, Linux, Windows) are built and published via `.github/workflows/release.yml` (Cloudflare R2 primary, GitHub Releases fallback). Configure these repository Secrets / Variables to enable R2 publishing:
 

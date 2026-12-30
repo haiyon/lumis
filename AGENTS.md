@@ -15,6 +15,7 @@
 - Keep `Cargo.lock` committed and validate with `cargo test --workspace --locked`.
 - Preserve UniFFI cancellation semantics (`CALL_CANCELLED` -> `throw CancellationError()` in Swift bindings), publish generated Swift bindings directly into `<package-dir>/Sources/` (`LumisImage.swift`, `LumisImageFFI.h`, `LumisImageFFI.modulemap`) and XCFrameworks into `<package-dir>/Artifacts/` without duplicate `Sources/LumisImageFFI/include/` copies, and verify generated Apple bindings with `scripts/validate_uniffi_bindings.sh` when FFI exports change.
 - Use clear, formal production naming and concise declarative documentation across Rust, shell, and workflow files.
+- `scripts/release_cli.sh` verifies remote R2 and GitHub Release objects before uploading and skips unchanged artifacts/manifests to preserve ETags and speed up retries (`--force-upload` or `LUMIS_FORCE_UPLOAD=1` bypasses checks).
 
 ## Verification Gates
 

@@ -22,7 +22,13 @@ SIGN_IDENTITY="${DEVELOPER_ID_APPLICATION:-}"
 SKIP_TESTS=0
 UPLOAD_R2=0
 UPLOAD_RELEASE=0
+FORCE_UPLOAD="${LUMIS_FORCE_UPLOAD:-0}"
 DRY_RUN=0
+
+R2_UPLOADED_COUNT=0
+R2_SKIPPED_COUNT=0
+GH_UPLOADED_COUNT=0
+GH_SKIPPED_COUNT=0
 
 usage() {
   cat <<'EOF'
@@ -43,6 +49,7 @@ Options:
   --skip-tests             Skip cargo clippy & cargo test pre-flight
   --upload-r2              Upload packaged archives, checksums & latest.json to Cloudflare R2 (primary)
   --upload                 Upload packaged archives & checksums via `gh release` (GitHub fallback)
+  --force-upload           Bypass remote unchanged checks and upload all objects (env: LUMIS_FORCE_UPLOAD=1)
   --dry-run                Print commands without executing them
   -h, --help               Show this help message
 EOF
@@ -67,6 +74,17 @@ compute_sha256() {
   else
     echo "Error: Neither sha256sum nor shasum is available" >&2
     exit 1
+  fi
+}
+
+compute_md5() {
+  local target_file="$1"
+  if command -v md5 >/dev/null 2>&1; then
+    md5 -q "${target_file}"
+  elif command -v md5sum >/dev/null 2>&1; then
+    md5sum "${target_file}" | awk '{print $1}'
+  else
+    echo ""
   fi
 }
 
@@ -116,6 +134,7 @@ while [[ $# -gt 0 ]]; do
     --skip-tests) SKIP_TESTS=1; shift ;;
     --upload-r2) UPLOAD_R2=1; shift ;;
     --upload) UPLOAD_RELEASE=1; shift ;;
+    --force-upload) FORCE_UPLOAD=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Error: Unknown option: $1" >&2; usage; exit 1 ;;
@@ -340,16 +359,126 @@ else
   echo "[dry-run] write release manifest to ${MANIFEST_FILE}"
 fi
 
+resolve_r2_endpoint() {
+  local endpoint="${R2_ENDPOINT}"
+  if [[ -z "${endpoint}" && -n "${R2_ACCOUNT_ID}" ]]; then
+    endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+  fi
+  printf '%s
+' "${endpoint%/}"
+}
+
+r2_aws() {
+  local endpoint
+  endpoint="$(resolve_r2_endpoint)"
+  env \
+    AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-auto}" \
+    AWS_REQUEST_CHECKSUM_CALCULATION="${AWS_REQUEST_CHECKSUM_CALCULATION:-when_required}" \
+    AWS_RESPONSE_CHECKSUM_VALIDATION="${AWS_RESPONSE_CHECKSUM_VALIDATION:-when_required}" \
+    aws "$@" --endpoint-url "${endpoint}"
+}
+
+R2_VERIFY_REASON=""
+r2_object_matches() {
+  local src_file="$1"
+  local key="$2"
+  local file_name="$3"
+  local expected_ct="$4"
+  local expected_cc="$5"
+  R2_VERIFY_REASON=""
+
+  if [[ "${FORCE_UPLOAD}" -eq 1 || "${DRY_RUN}" -eq 1 ]]; then
+    return 1
+  fi
+
+  local endpoint local_size local_md5
+  endpoint="$(resolve_r2_endpoint)"
+  local_size="$(file_size_bytes "${src_file}")"
+  local_md5="$(compute_md5 "${src_file}" | tr '[:upper:]' '[:lower:]')"
+
+  if [[ -n "${endpoint}" && -n "${R2_BUCKET}" ]] && command -v aws >/dev/null 2>&1; then
+    local head_json verdict
+    if ! head_json="$(r2_aws s3api head-object --bucket "${R2_BUCKET}" --key "${key}" --output json 2>/dev/null)"; then
+      R2_VERIFY_REASON="new"
+      return 1
+    fi
+    verdict="$(python3 - "${head_json}" "${local_size}" "${local_md5}" "${expected_cc}" "${expected_ct}" <<'PY'
+import json, sys
+
+def norm(v):
+    return " ".join((v or "").strip().lower().split())
+
+data = json.loads(sys.argv[1])
+local_size = int(sys.argv[2])
+local_md5 = sys.argv[3].strip().lower()
+exp_cc, exp_ct = norm(sys.argv[4]), norm(sys.argv[5])
+
+remote_size = int(data.get("ContentLength", -1))
+etag = str(data.get("ETag", "")).strip().strip('"').lower()
+remote_cc, remote_ct = norm(data.get("CacheControl", "")), norm(data.get("ContentType", ""))
+
+if remote_size != local_size or not local_md5 or "-" in etag or etag != local_md5:
+    print("content changed")
+elif remote_cc != exp_cc or remote_ct != exp_ct:
+    print("metadata changed")
+else:
+    print("match")
+PY
+)"
+    if [[ "${verdict}" == "match" ]]; then
+      R2_VERIFY_REASON="unchanged"
+      return 0
+    fi
+    R2_VERIFY_REASON="${verdict:-changed}"
+    return 1
+  fi
+
+  if [[ -n "${DOWNLOAD_BASE_URL}" && "${local_size}" -le 5242880 ]] && command -v curl >/dev/null 2>&1; then
+    local tmp_body
+    tmp_body="$(mktemp)"
+    if curl -fsSL --max-time 15 -o "${tmp_body}" "${DOWNLOAD_BASE_URL}/${file_name}" 2>/dev/null; then
+      local local_sha remote_sha
+      local_sha="$(compute_sha256 "${src_file}")"
+      remote_sha="$(compute_sha256 "${tmp_body}")"
+      rm -f "${tmp_body}"
+      if [[ "${local_sha}" == "${remote_sha}" ]]; then
+        R2_VERIFY_REASON="unchanged"
+        return 0
+      fi
+      R2_VERIFY_REASON="content changed"
+      return 1
+    fi
+    rm -f "${tmp_body}"
+    R2_VERIFY_REASON="new"
+    return 1
+  fi
+
+  return 1
+}
+
 upload_r2_object() {
   local src_file="$1"
   local key="$2"
   local content_type="$3"
   local cache_control="$4"
+  local file_name
+  file_name="$(basename "${src_file}")"
 
   if [[ -z "${R2_BUCKET}" ]]; then
     echo "Error: Cloudflare R2 bucket not configured. Pass --r2-bucket or set LUMIS_R2_BUCKET / R2_BUCKET." >&2
     exit 1
   fi
+
+  if r2_object_matches "${src_file}" "${key}" "${file_name}" "${content_type}" "${cache_control}"; then
+    echo "    [skip]   ${file_name} (${R2_VERIFY_REASON})"
+    R2_SKIPPED_COUNT=$((R2_SKIPPED_COUNT + 1))
+    return 0
+  fi
+
+  local reason_suffix=""
+  [[ -n "${R2_VERIFY_REASON}" ]] && reason_suffix=" (${R2_VERIFY_REASON})"
+  [[ "${FORCE_UPLOAD}" -eq 1 ]] && reason_suffix=" (forced)"
+  echo "    [upload] ${file_name}${reason_suffix}"
 
   local object_ref="${R2_BUCKET}/${key}"
   if command -v wrangler >/dev/null 2>&1; then
@@ -359,26 +488,26 @@ upload_r2_object() {
       --content-type "${content_type}" \
       --cache-control "${cache_control}"
   elif command -v aws >/dev/null 2>&1; then
-    local endpoint="${R2_ENDPOINT}"
-    if [[ -z "${endpoint}" && -n "${R2_ACCOUNT_ID}" ]]; then
-      endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
-    fi
+    local endpoint
+    endpoint="$(resolve_r2_endpoint)"
     if [[ -z "${endpoint}" ]]; then
       echo "Error: Set LUMIS_R2_ENDPOINT (or R2_ACCOUNT_ID / CLOUDFLARE_ACCOUNT_ID) when uploading to R2 via aws cli." >&2
       exit 1
     fi
-    run_cmd env \
-      AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-auto}" \
-      AWS_REQUEST_CHECKSUM_CALCULATION="${AWS_REQUEST_CHECKSUM_CALCULATION:-when_required}" \
-      AWS_RESPONSE_CHECKSUM_VALIDATION="${AWS_RESPONSE_CHECKSUM_VALIDATION:-when_required}" \
-      aws s3 cp "${src_file}" "s3://${object_ref}" \
-        --endpoint-url "${endpoint%/}" \
-        --content-type "${content_type}" \
-        --cache-control "${cache_control}"
+    run_cmd r2_aws s3 cp "${src_file}" "s3://${object_ref}" \
+      --content-type "${content_type}" \
+      --cache-control "${cache_control}"
+  elif [[ "${DRY_RUN}" -eq 1 ]]; then
+    run_cmd wrangler r2 object put "${object_ref}" \
+      --remote \
+      --file "${src_file}" \
+      --content-type "${content_type}" \
+      --cache-control "${cache_control}"
   else
     echo "Error: No Cloudflare R2 upload tool found (install wrangler or aws cli)." >&2
     exit 1
   fi
+  R2_UPLOADED_COUNT=$((R2_UPLOADED_COUNT + 1))
 }
 
 if [[ "${UPLOAD_R2}" -eq 1 ]]; then
@@ -398,20 +527,77 @@ if [[ "${UPLOAD_R2}" -eq 1 ]]; then
 fi
 
 if [[ "${UPLOAD_RELEASE}" -eq 1 ]]; then
-  if ! command -v gh >/dev/null 2>&1; then
+  if [[ "${DRY_RUN}" -eq 0 ]] && ! command -v gh >/dev/null 2>&1; then
     echo "Error: GitHub CLI (gh) is required for --upload" >&2
     exit 1
   fi
   echo "==> Publishing ${RELEASE_TAG} to GitHub fallback (${RELEASE_REPO})"
-  if gh release view "${RELEASE_TAG}" --repo "${RELEASE_REPO}" >/dev/null 2>&1; then
-    run_cmd gh release upload "${RELEASE_TAG}" --repo "${RELEASE_REPO}" --clobber "${PACKAGED_FILES[@]}"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    run_cmd gh release create "${RELEASE_TAG}" --repo "${RELEASE_REPO}" \
+      --title "${RELEASE_TAG}" \
+      --notes "Release ${RELEASE_TAG}." \
+      "${PACKAGED_FILES[@]}"
+  elif existing_assets_json="$(gh release view "${RELEASE_TAG}" --repo "${RELEASE_REPO}" --json assets 2>/dev/null)"; then
+    pending_files=()
+    if [[ "${FORCE_UPLOAD}" -eq 1 ]]; then
+      pending_files=("${PACKAGED_FILES[@]}")
+    else
+      for candidate in "${PACKAGED_FILES[@]}"; do
+        name="$(basename "${candidate}")"
+        size="$(file_size_bytes "${candidate}")"
+        sha="$(compute_sha256 "${candidate}")"
+        status="$(python3 - "${existing_assets_json}" "${name}" "${size}" "${sha}" <<'PY'
+import json, sys
+assets = json.loads(sys.argv[1]).get("assets", [])
+name, size, sha = sys.argv[2], int(sys.argv[3]), sys.argv[4].lower()
+for asset in assets:
+    if asset.get("name") != name:
+        continue
+    rsize = int(asset.get("size", -1))
+    rdigest = str(asset.get("digest") or "").strip().lower()
+    if rdigest:
+        print("match" if (rsize == size and rdigest == f"sha256:{sha}") else "changed")
+    else:
+        print("match" if rsize == size else "changed")
+    sys.exit(0)
+print("new")
+PY
+)"
+        if [[ "${status}" == "match" ]]; then
+          echo "    [skip]   ${name} (unchanged on GitHub)"
+          GH_SKIPPED_COUNT=$((GH_SKIPPED_COUNT + 1))
+        else
+          echo "    [upload] ${name} (${status})"
+          pending_files+=("${candidate}")
+        fi
+      done
+    fi
+    if [[ "${#pending_files[@]}" -eq 0 ]]; then
+      echo "    All GitHub release assets are already up to date."
+    else
+      run_cmd gh release upload "${RELEASE_TAG}" --repo "${RELEASE_REPO}" --clobber "${pending_files[@]}"
+      GH_UPLOADED_COUNT=$((GH_UPLOADED_COUNT + ${#pending_files[@]}))
+    fi
   else
     RELEASE_NOTES="Release ${RELEASE_TAG}."
     run_cmd gh release create "${RELEASE_TAG}" --repo "${RELEASE_REPO}" \
       --title "${RELEASE_TAG}" \
       --notes "${RELEASE_NOTES}" \
       "${PACKAGED_FILES[@]}"
+    GH_UPLOADED_COUNT=$((GH_UPLOADED_COUNT + ${#PACKAGED_FILES[@]}))
   fi
 fi
 
-echo "==> Done: ${OUT_DIR}"
+SUMMARY_PARTS=()
+if [[ "${UPLOAD_R2}" -eq 1 ]]; then
+  SUMMARY_PARTS+=("R2: ${R2_UPLOADED_COUNT} uploaded, ${R2_SKIPPED_COUNT} skipped")
+fi
+if [[ "${UPLOAD_RELEASE}" -eq 1 ]]; then
+  SUMMARY_PARTS+=("GitHub: ${GH_UPLOADED_COUNT} uploaded, ${GH_SKIPPED_COUNT} skipped")
+fi
+if [[ "${#SUMMARY_PARTS[@]}" -gt 0 && "${DRY_RUN}" -eq 0 ]]; then
+  SUMMARY_TEXT="$(IFS=' | '; printf '%s' "${SUMMARY_PARTS[*]}")"
+  echo "==> Done: ${OUT_DIR} (${SUMMARY_TEXT})"
+else
+  echo "==> Done: ${OUT_DIR}"
+fi
