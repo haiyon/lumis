@@ -4,7 +4,7 @@ use std::path::Path;
 use image::{ColorType, DynamicImage};
 use img_parts::{webp::WebP, Bytes, ImageEXIF, ImageICC};
 
-use crate::api::LumisError;
+use crate::api::{CompressionEffort, LumisError};
 use crate::limits::{validate_image_dimensions, MAX_WEBP_DIMENSION};
 use crate::output::write_staged_bytes;
 
@@ -14,6 +14,7 @@ pub(crate) fn compress_webp(
     exif: Option<&[u8]>,
     output: &Path,
     quality: u8,
+    effort: CompressionEffort,
 ) -> Result<(), LumisError> {
     validate_image_dimensions("WebP encoding", image.width(), image.height())?;
     if image.width() > MAX_WEBP_DIMENSION || image.height() > MAX_WEBP_DIMENSION {
@@ -35,8 +36,10 @@ pub(crate) fn compress_webp(
         LumisError::Compression(format!("failed to create WebP encoder: {error}"))
     })?;
 
+    let config = build_webp_config(quality, effort)?;
+
     let webp_data = encoder
-        .encode_simple(false, f32::from(quality))
+        .encode_advanced(&config)
         .map_err(|error| LumisError::Compression(format!("WebP encoding failed: {error:?}")))?;
     let mut final_data: Vec<u8> = webp_data.to_vec();
 
@@ -59,4 +62,37 @@ pub(crate) fn compress_webp(
     }
 
     write_staged_bytes(output, &final_data)
+}
+
+pub(crate) fn build_webp_config(
+    quality: u8,
+    effort: CompressionEffort,
+) -> Result<webp::WebPConfig, LumisError> {
+    let mut config = webp::WebPConfig::new().map_err(|_| {
+        LumisError::Compression("failed to initialize WebP encoder config".to_string())
+    })?;
+
+    let lossless = quality >= 100;
+    config.lossless = i32::from(lossless);
+    config.quality = f32::from(quality);
+    config.method = map_webp_method(effort);
+    config.alpha_compression = 1;
+    config.alpha_filtering = i32::from(effort != CompressionEffort::Fast);
+    config.alpha_quality = if lossless || quality >= 95 {
+        100
+    } else {
+        i32::from(quality)
+    };
+    config.exact = i32::from(lossless);
+    config.use_sharp_yuv = i32::from(!lossless && effort != CompressionEffort::Fast);
+
+    Ok(config)
+}
+
+fn map_webp_method(effort: CompressionEffort) -> i32 {
+    match effort {
+        CompressionEffort::Fast => 2,
+        CompressionEffort::Balanced => 4,
+        CompressionEffort::Best => 6,
+    }
 }

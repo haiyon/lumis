@@ -230,6 +230,7 @@ pub(crate) fn compress_image(
             exif_ref,
             staged.path(),
             options.quality,
+            options.effort,
         )?,
         ImageFormat::Avif => avif::compress_avif(
             &prepared_image.image,

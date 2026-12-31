@@ -311,3 +311,135 @@ fn test_effort_tiered_resize_filters_produce_exact_dimensions() {
         assert!(output.exists());
     }
 }
+
+#[test]
+fn test_webp_config_maps_effort_and_quality_tiers() {
+    use crate::api::CompressionEffort;
+    use crate::codecs::webp::build_webp_config;
+
+    let fast_lossy = build_webp_config(75, CompressionEffort::Fast).unwrap();
+    assert_eq!(fast_lossy.lossless, 0);
+    assert_eq!(fast_lossy.method, 2);
+    assert_eq!(fast_lossy.alpha_compression, 1);
+    assert_eq!(fast_lossy.alpha_filtering, 0);
+    assert_eq!(fast_lossy.alpha_quality, 75);
+    assert_eq!(fast_lossy.exact, 0);
+    assert_eq!(fast_lossy.use_sharp_yuv, 0);
+
+    let balanced_default = build_webp_config(82, CompressionEffort::Balanced).unwrap();
+    assert_eq!(balanced_default.lossless, 0);
+    assert_eq!(balanced_default.method, 4);
+    assert_eq!(balanced_default.alpha_filtering, 1);
+    assert_eq!(balanced_default.alpha_quality, 82);
+    assert_eq!(balanced_default.exact, 0);
+    assert_eq!(balanced_default.use_sharp_yuv, 1);
+
+    let best_high_lossy = build_webp_config(95, CompressionEffort::Best).unwrap();
+    assert_eq!(best_high_lossy.lossless, 0);
+    assert_eq!(best_high_lossy.method, 6);
+    assert_eq!(best_high_lossy.alpha_quality, 100);
+    assert_eq!(best_high_lossy.exact, 0);
+    assert_eq!(best_high_lossy.use_sharp_yuv, 1);
+
+    let lossless = build_webp_config(100, CompressionEffort::Best).unwrap();
+    assert_eq!(lossless.lossless, 1);
+    assert_eq!(lossless.method, 6);
+    assert_eq!(lossless.alpha_compression, 1);
+    assert_eq!(lossless.alpha_filtering, 1);
+    assert_eq!(lossless.alpha_quality, 100);
+    assert_eq!(lossless.exact, 1);
+    assert_eq!(lossless.use_sharp_yuv, 0);
+}
+
+#[test]
+fn test_webp_lossless_quality_100_preserves_transparent_rgb_and_alpha() {
+    let temp_dir = TempDir::new().unwrap();
+    let input = temp_dir.path().join("sprite.png");
+    let output = temp_dir.path().join("sprite.webp");
+
+    let mut img = RgbaImage::new(8, 8);
+    for y in 0..8 {
+        for x in 0..8 {
+            let pixel = if (x + y) % 2 == 0 {
+                // Hidden RGB under fully transparent alpha must survive lossless exact=1.
+                image::Rgba([200, 100, 50, 0])
+            } else {
+                image::Rgba([20, 140, 240, 180])
+            };
+            img.put_pixel(x, y, pixel);
+        }
+    }
+    DynamicImage::ImageRgba8(img.clone()).save(&input).unwrap();
+
+    let result = Optimizer::new()
+        .compress(
+            input.display().to_string(),
+            output.display().to_string(),
+            CompressionOptions {
+                quality: 100,
+                effort: crate::api::CompressionEffort::Best,
+                prefer_smaller_output: false,
+                ..sample_options(Some(ImageFormat::WebP))
+            },
+        )
+        .unwrap();
+
+    assert_eq!(result.output_format, ImageFormat::WebP);
+    let decoded = image::open(&output).unwrap().to_rgba8();
+    assert_eq!(decoded, img);
+}
+
+#[test]
+fn test_webp_lossy_output_is_smaller_than_lossless_on_noisy_rgba() {
+    let temp_dir = TempDir::new().unwrap();
+    let input = temp_dir.path().join("noisy.png");
+    let out_lossy = temp_dir.path().join("noisy-75.webp");
+    let out_lossless = temp_dir.path().join("noisy-100.webp");
+
+    let mut img = RgbaImage::new(64, 64);
+    let mut seed: u32 = 0x1234_5678;
+    for p in img.pixels_mut() {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let r = (seed >> 16) as u8;
+        let g = (seed >> 8) as u8;
+        let b = seed as u8;
+        let a = if (r ^ g) & 1 == 0 { 0 } else { 200 };
+        *p = image::Rgba([r, g, b, a]);
+    }
+    DynamicImage::ImageRgba8(img).save(&input).unwrap();
+
+    let lossy = Optimizer::new()
+        .compress(
+            input.display().to_string(),
+            out_lossy.display().to_string(),
+            CompressionOptions {
+                quality: 75,
+                effort: crate::api::CompressionEffort::Balanced,
+                prefer_smaller_output: false,
+                compute_metrics: false,
+                ..sample_options(Some(ImageFormat::WebP))
+            },
+        )
+        .unwrap();
+
+    let lossless = Optimizer::new()
+        .compress(
+            input.display().to_string(),
+            out_lossless.display().to_string(),
+            CompressionOptions {
+                quality: 100,
+                effort: crate::api::CompressionEffort::Best,
+                prefer_smaller_output: false,
+                compute_metrics: false,
+                ..sample_options(Some(ImageFormat::WebP))
+            },
+        )
+        .unwrap();
+
+    assert!(
+        lossy.optimized_size < lossless.optimized_size,
+        "expected lossy ({}) < lossless ({})",
+        lossy.optimized_size,
+        lossless.optimized_size
+    );
+}
