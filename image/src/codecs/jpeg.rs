@@ -32,6 +32,12 @@ pub(crate) fn compress_jpeg(
     let mut compressor = Compress::new(ColorSpace::JCS_RGB);
     compressor.set_size(width as usize, height as usize);
     compressor.set_quality(f32::from(quality));
+    compressor.set_optimize_coding(true);
+
+    if quality >= 95 && effort != CompressionEffort::Fast {
+        // Use 4:4:4 chroma sampling at near-lossless quality to keep sharp color edges on text and UI.
+        compressor.set_chroma_sampling_pixel_sizes((1, 1), (1, 1));
+    }
 
     if effort != CompressionEffort::Fast {
         compressor.set_progressive_mode();

@@ -83,12 +83,15 @@ pub(crate) fn compress_animated_gif(
     }
 
     let speed = gif_quantization_speed(quality, effort);
+    let repeat = detect_gif_repeat(input_bytes);
     let mut encoded = Vec::new();
     {
         let mut encoder = GifEncoder::new_with_speed(&mut encoded, speed);
-        encoder.set_repeat(Repeat::Infinite).map_err(|error| {
-            LumisError::Compression(format!("GIF repeat setup failed: {error}"))
-        })?;
+        if let Some(repeat) = repeat {
+            encoder.set_repeat(repeat).map_err(|error| {
+                LumisError::Compression(format!("GIF repeat setup failed: {error}"))
+            })?;
+        }
         encoder.encode_frames(optimized_frames).map_err(|error| {
             LumisError::Compression(format!("animated GIF encode failed: {error}"))
         })?;
@@ -96,6 +99,29 @@ pub(crate) fn compress_animated_gif(
 
     write_staged_bytes(output, &encoded)?;
     Ok((target_width, target_height))
+}
+
+pub(crate) fn detect_gif_repeat(input_bytes: &[u8]) -> Option<Repeat> {
+    const NETSCAPE_SIGNATURE: &[u8] = b"\x21\xff\x0bNETSCAPE2.0\x03\x01";
+    const ANIMEXTS_SIGNATURE: &[u8] = b"\x21\xff\x0bANIMEXTS1.0\x03\x01";
+
+    for signature in [NETSCAPE_SIGNATURE, ANIMEXTS_SIGNATURE] {
+        if let Some(pos) = input_bytes
+            .windows(signature.len() + 2)
+            .position(|window| window.starts_with(signature))
+        {
+            let count = u16::from_le_bytes([
+                input_bytes[pos + signature.len()],
+                input_bytes[pos + signature.len() + 1],
+            ]);
+            return Some(if count == 0 {
+                Repeat::Infinite
+            } else {
+                Repeat::Finite(count)
+            });
+        }
+    }
+    None
 }
 
 fn gif_quantization_speed(quality: u8, effort: CompressionEffort) -> i32 {

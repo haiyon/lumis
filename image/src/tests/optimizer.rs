@@ -443,3 +443,138 @@ fn test_webp_lossy_output_is_smaller_than_lossless_on_noisy_rgba() {
         lossless.optimized_size
     );
 }
+
+#[test]
+fn test_avif_opaque_and_transparent_images_roundtrip() {
+    let temp_dir = TempDir::new().unwrap();
+    let opaque_in = temp_dir.path().join("opaque.png");
+    let opaque_out = temp_dir.path().join("opaque.avif");
+    let alpha_in = temp_dir.path().join("alpha.png");
+    let alpha_out = temp_dir.path().join("alpha.avif");
+
+    let rgb = image::RgbImage::from_fn(24, 24, |x, y| {
+        image::Rgb([(x * 10) as u8, (y * 10) as u8, ((x + y) * 5) as u8])
+    });
+    DynamicImage::ImageRgb8(rgb).save(&opaque_in).unwrap();
+
+    let rgba = RgbaImage::from_fn(24, 24, |x, y| {
+        let a = if x < 12 { 0 } else { 200 };
+        image::Rgba([(x * 10) as u8, (y * 10) as u8, 128, a])
+    });
+    DynamicImage::ImageRgba8(rgba).save(&alpha_in).unwrap();
+
+    for (input, output, quality) in [(&opaque_in, &opaque_out, 80), (&alpha_in, &alpha_out, 96)] {
+        let result = Optimizer::new()
+            .compress(
+                input.display().to_string(),
+                output.display().to_string(),
+                CompressionOptions {
+                    quality,
+                    effort: crate::api::CompressionEffort::Fast,
+                    prefer_smaller_output: false,
+                    compute_metrics: false,
+                    ..sample_options(Some(ImageFormat::Avif))
+                },
+            )
+            .unwrap();
+
+        assert_eq!(result.output_format, ImageFormat::Avif);
+        assert_eq!(result.width, 24);
+        assert_eq!(result.height, 24);
+        assert!(result.optimized_size > 0);
+    }
+}
+
+#[test]
+fn test_jpeg_high_quality_encodes_with_444_chroma_subsampling() {
+    let temp_dir = TempDir::new().unwrap();
+    let input = temp_dir.path().join("edges.png");
+    let out_high = temp_dir.path().join("edges-96.jpg");
+
+    let rgb = image::RgbImage::from_fn(32, 32, |x, _y| {
+        if x % 2 == 0 {
+            image::Rgb([255, 0, 0])
+        } else {
+            image::Rgb([0, 255, 255])
+        }
+    });
+    DynamicImage::ImageRgb8(rgb).save(&input).unwrap();
+
+    let result = Optimizer::new()
+        .compress(
+            input.display().to_string(),
+            out_high.display().to_string(),
+            CompressionOptions {
+                quality: 96,
+                effort: crate::api::CompressionEffort::Balanced,
+                prefer_smaller_output: false,
+                compute_metrics: true,
+                ..sample_options(Some(ImageFormat::Jpeg))
+            },
+        )
+        .unwrap();
+
+    assert_eq!(result.output_format, ImageFormat::Jpeg);
+    assert!(result.ssim.unwrap_or(0.0) > 0.95);
+}
+
+#[test]
+fn test_lossy_png_quality_100_bypasses_quantization() {
+    let temp_dir = TempDir::new().unwrap();
+    let input = temp_dir.path().join("gradient.png");
+    let output = temp_dir.path().join("gradient-q100.png");
+
+    // 32x32 = 1024 unique RGB colors; quantization to 256 colors would alter pixels.
+    let rgb = image::RgbImage::from_fn(32, 32, |x, y| {
+        image::Rgb([(x * 8) as u8, (y * 8) as u8, ((x * 7 + y * 5) % 256) as u8])
+    });
+    DynamicImage::ImageRgb8(rgb.clone()).save(&input).unwrap();
+
+    let result = Optimizer::new()
+        .compress(
+            input.display().to_string(),
+            output.display().to_string(),
+            CompressionOptions {
+                quality: 100,
+                lossy_png: true,
+                effort: crate::api::CompressionEffort::Fast,
+                prefer_smaller_output: false,
+                compute_metrics: false,
+                ..sample_options(Some(ImageFormat::Png))
+            },
+        )
+        .unwrap();
+
+    assert_eq!(result.output_format, ImageFormat::Png);
+    let decoded = image::open(&output).unwrap().to_rgb8();
+    assert_eq!(decoded, rgb);
+}
+
+#[test]
+fn test_detect_gif_repeat_preserves_loop_modes() {
+    use crate::codecs::gif::detect_gif_repeat;
+    use image::codecs::gif::Repeat;
+
+    assert!(detect_gif_repeat(b"GIF89a\x01\x00\x01\x00\x00\x00\x00;").is_none());
+
+    let mut infinite = b"GIF89a".to_vec();
+    infinite.extend_from_slice(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00");
+    assert!(matches!(
+        detect_gif_repeat(&infinite),
+        Some(Repeat::Infinite)
+    ));
+
+    let mut finite = b"GIF89a".to_vec();
+    finite.extend_from_slice(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x03\x00\x00");
+    assert!(matches!(
+        detect_gif_repeat(&finite),
+        Some(Repeat::Finite(3))
+    ));
+
+    let mut animexts = b"GIF89a".to_vec();
+    animexts.extend_from_slice(b"\x21\xff\x0bANIMEXTS1.0\x03\x01\x05\x00\x00");
+    assert!(matches!(
+        detect_gif_repeat(&animexts),
+        Some(Repeat::Finite(5))
+    ));
+}

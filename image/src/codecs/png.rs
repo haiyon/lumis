@@ -149,6 +149,10 @@ pub(crate) fn compress_png_lossy(
     let (width, height) = image.dimensions();
     validate_image_dimensions("lossy PNG encoding", width, height)?;
 
+    if quality >= 100 {
+        return compress_png_image(image, icc, exif, output, effort);
+    }
+
     let max_colors = target_palette_size(quality);
     let quantized = quantize_image_median_cut(image, max_colors)?;
     compress_png_image(&quantized, icc, exif, output, effort)
