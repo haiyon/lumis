@@ -21,11 +21,11 @@ Cross-platform Rust media optimization, SVG minification, perceptual fingerprint
 
 | Format | Codec | Capabilities |
 | --- | --- | --- |
-| PNG | `oxipng` / `image` | Lossless optimization, optional palette quantization + dithering (`lossy_png`), transcoding |
-| JPEG | `mozjpeg` | Progressive/optimized encoding, EXIF/GPS selective stripping, ICC preservation |
-| GIF | `image` | Static and animated GIF decode/encode with frame preservation and resizing |
-| WebP | `webp` | Lossy encoding with quality, EXIF, and ICC embedding |
-| AVIF | `ravif` / `dav1d` | Lossy encoding with alpha quality, effort-tiered speed, EXIF, and ICC embedding |
+| PNG | `oxipng` / `image` | Lossless optimization, optional palette quantization + dithering (`lossy_png`, bypassed at `quality == 100`), transcoding |
+| JPEG | `mozjpeg` | Huffman-optimized progressive encoding, 4:4:4 chroma at `quality >= 95` (`Balanced`/`Best`), EXIF/GPS selective stripping, ICC preservation |
+| GIF | `image` | Static and animated GIF decode/encode with frame preservation, resizing, and loop-count preservation (`NETSCAPE2.0`/`ANIMEXTS1.0`) |
+| WebP | `webp` | Lossy and lossless (`quality == 100`) encoding with effort-tiered method, sharp YUV, exact transparent RGB in lossless mode, EXIF, and ICC embedding |
+| AVIF | `ravif` / `dav1d` | Lossy encoding with opaque RGB fast path, full alpha quality at `quality >= 95`, effort-tiered speed, EXIF, and ICC embedding |
 | SVG | Built-in optimizer | Metadata/comment removal, color shortening, coordinate precision trimming |
 
 ## Safety & Portability Guarantees

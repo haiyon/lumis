@@ -14,6 +14,7 @@
 - Use platform-safe filesystem operations across Unix and Windows (atomic temp-file writes, rollback-safe replacements, no Unix-only assumptions in shared Rust code).
 - Keep `Cargo.lock` committed and validate with `cargo test --workspace --locked`.
 - Preserve UniFFI cancellation semantics (`CALL_CANCELLED` -> `throw CancellationError()` in Swift bindings), publish generated Swift bindings directly into `<package-dir>/Sources/` (`LumisImage.swift`, `LumisImageFFI.h`, `LumisImageFFI.modulemap`) and XCFrameworks into `<package-dir>/Artifacts/` without duplicate `Sources/LumisImageFFI/include/` copies, and verify generated Apple bindings with `scripts/validate_uniffi_bindings.sh` when FFI exports change.
+- Preserve consistent codec semantics across `lumis_image`: scale encoding speed/compression effort with `CompressionEffort`, treat `quality == 100` as lossless where supported (WebP `lossless`/`exact`, PNG bypassing `lossy_png` quantization), keep transparent RGB exact on lossless paths, use opaque RGB fast paths (`AVIF`), and preserve animated GIF loop counts (`NETSCAPE2.0`/`ANIMEXTS1.0`).
 - Use clear, formal production naming and concise declarative documentation across Rust, shell, and workflow files.
 - `scripts/release_cli.sh` verifies remote R2 and GitHub Release objects before uploading and skips unchanged artifacts/manifests to preserve ETags and speed up retries (`--force-upload` or `LUMIS_FORCE_UPLOAD=1` bypasses checks).
 
